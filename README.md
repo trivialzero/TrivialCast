@@ -8,7 +8,7 @@ A tiny Android podcast player: subscribe, download, play. No ads, no accounts, n
 - Background playback with lock-screen controls, remembers your place, 1x to 2x speed
 
 GitHub Actions builds a signed `TrivialCast.apk` on every push to `main`.
-The signing key in `app/release.jks` is a personal sideload key, so each new build installs over the last one.
+The APK is signed with a key stored in the repo's Actions secrets `SIGNING_KEY_BASE64` and `SIGNING_PASSWORD`, so each new build installs over the last one.
 
 ## Ad training
 

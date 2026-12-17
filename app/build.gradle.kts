@@ -21,13 +21,15 @@ android {
         cmake { path = file("src/main/cpp/CMakeLists.txt") }
     }
 
-    // Personal sideload key, kept in this private repo so every build can update the last one.
+    // The signing key lives in GitHub Actions secrets (SIGNING_KEY_BASE64, SIGNING_PASSWORD),
+    // never in the repo. The build workflow writes it to SIGNING_KEY_FILE before building.
+    val keyFile = System.getenv("SIGNING_KEY_FILE")
     signingConfigs {
-        create("release") {
-            storeFile = file("release.jks")
-            storePassword = "plainpod"
-            keyAlias = "plainpod"
-            keyPassword = "plainpod"
+        if (keyFile != null) create("release") {
+            storeFile = file(keyFile)
+            storePassword = System.getenv("SIGNING_PASSWORD")
+            keyAlias = "trivialcast"
+            keyPassword = System.getenv("SIGNING_PASSWORD")
         }
     }
 
@@ -36,7 +38,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            signingConfig = signingConfigs.getByName("release")
+            if (keyFile != null) signingConfig = signingConfigs.getByName("release")
         }
     }
     compileOptions {

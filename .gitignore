@@ -5,3 +5,4 @@ local.properties
 *.iml
 app/src/main/cpp/whisper.cpp/
 .cxx/
+*.jks
