@@ -23,7 +23,7 @@ android {
 
     // The signing key lives in GitHub Actions secrets (SIGNING_KEY_BASE64, SIGNING_PASSWORD),
     // never in the repo. The build workflow writes it to SIGNING_KEY_FILE before building.
-    val keyFile = System.getenv("SIGNING_KEY_FILE")
+    val keyFile = System.getenv("SIGNING_KEY_FILE")?.takeIf { it.isNotEmpty() }
     signingConfigs {
         if (keyFile != null) create("release") {
             storeFile = file(keyFile)

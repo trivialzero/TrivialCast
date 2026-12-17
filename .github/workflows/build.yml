@@ -1,7 +1,6 @@
 name: Build APK
 on:
   push:
-    branches: [main]
   workflow_dispatch:
 permissions:
   contents: write
@@ -25,18 +24,22 @@ jobs:
         env:
           SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
         run: |
-          if [ -z "$SIGNING_KEY_BASE64" ]; then echo "::error::Add the SIGNING_KEY_BASE64 and SIGNING_PASSWORD secrets"; exit 1; fi
+          if [ -z "$SIGNING_KEY_BASE64" ]; then
+            if [ "$GITHUB_REF" = "refs/heads/main" ]; then echo "::error::Add the SIGNING_KEY_BASE64 and SIGNING_PASSWORD secrets"; exit 1; fi
+            echo "No signing key: building an unsigned test APK"; exit 0
+          fi
           echo "$SIGNING_KEY_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
       - run: gradle --no-daemon assembleRelease
         env:
-          SIGNING_KEY_FILE: ${{ runner.temp }}/release.jks
+          SIGNING_KEY_FILE: ${{ secrets.SIGNING_KEY_BASE64 != '' && format('{0}/release.jks', runner.temp) || '' }}
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
-      - run: cp app/build/outputs/apk/release/app-release.apk TrivialCast.apk
+      - run: cp app/build/outputs/apk/release/app-release*.apk TrivialCast.apk
       - uses: actions/upload-artifact@v4
         with:
           name: TrivialCast
           path: TrivialCast.apk
       - name: Publish as the latest release
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
