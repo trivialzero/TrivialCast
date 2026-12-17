@@ -80,6 +80,29 @@ class Library private constructor(val context: Context) {
     fun allowAd(guid: String, start: Long) { allowedAds += guid to start }
     fun forgetAds(guid: String) { adCache.remove(guid) }
 
+    /** Hand edit: marks start..end as an ad (merging with neighbours) or as part of the show (cutting it out of any ad). */
+    fun editAds(guid: String, start: Long, end: Long, isAd: Boolean) {
+        val t = AdStore.load(context, guid) ?: return
+        val out = mutableListOf<AdRange>()
+        for (a in t.ads) {
+            if (a.end <= start || a.start >= end) { out += a; continue }
+            if (a.start < start) out += a.copy(end = start, reason = "Edited by you")
+            if (a.end > end) out += a.copy(start = end, reason = "Edited by you")
+        }
+        if (isAd) out += AdRange(start, end, "Marked by you")
+        val merged = mutableListOf<AdRange>()
+        for (a in out.sortedBy { it.start }) {
+            val last = merged.lastOrNull()
+            if (last != null && a.start <= last.end + 500) {
+                merged[merged.lastIndex] = last.copy(end = maxOf(last.end, a.end), reason = "Edited by you")
+            } else merged += a
+        }
+        val ads = merged.filter { it.end - it.start >= 1_000 }
+        AdStore.save(context, guid, t.copy(ads = ads))
+        forgetAds(guid)
+        update(guid) { it.copy(adStatus = "done", adCount = ads.size, adCutMs = ads.sumOf { a -> a.end - a.start }) }
+    }
+
     /** The user says a detected ad is really part of the show: stop skipping it for good. */
     fun notAnAd(guid: String, ad: AdRange) {
         val t = AdStore.load(context, guid) ?: return

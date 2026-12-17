@@ -486,11 +486,16 @@ private fun Details(
 ) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var transcript by remember(e.guid) { mutableStateOf<Transcript?>(null) }
-    LaunchedEffect(e.guid, e.adStatus, e.adCount, lib.adProgress[e.guid]) {
+    LaunchedEffect(e.guid, e.adStatus, e.adCount, e.adCutMs, lib.adProgress[e.guid]) {
         transcript = withContext(Dispatchers.IO) { AdStore.load(ctx, e.guid) }
     }
+    var editing by remember(e.guid) { mutableStateOf(false) }
+    var selA by remember(e.guid) { mutableStateOf<Int?>(null) }
+    var selB by remember(e.guid) { mutableStateOf<Int?>(null) }
     val p = lib.podcast(e.feedUrl)
-    LazyColumn(Modifier.fillMaxSize().padding(16.dp)) {
+    val sel: IntRange? = selA?.let { a -> val b = selB ?: a; minOf(a, b)..maxOf(a, b) }
+    Box(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(top = 16.dp, bottom = if (editing) 140.dp else 16.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Art(p?.imageUrl.orEmpty(), 72)
@@ -530,6 +535,18 @@ private fun Details(
                         Text(if (e.adStatus == "failed") "Try again" else "Find ads now")
                     }
                 }
+                if (transcript?.complete == true) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (editing) Text("Tap the first and last line of a section, then choose Ad or Not an ad.",
+                            Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        else Spacer(Modifier.weight(1f))
+                        TextButton({ editing = !editing; selA = null; selB = null }) {
+                            Icon(if (editing) Icons.Default.Check else Icons.Default.Edit, null)
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (editing) "Done" else "Edit ad cuts")
+                        }
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
             }
         }
@@ -549,13 +566,24 @@ private fun Details(
                     ) {
                         Text("Ad cut · ${fmt(ad.start)}–${fmt(ad.end)} · ${ad.reason}", Modifier.weight(1f),
                             style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                        TextButton({ lib.notAnAd(e.guid, ad) }) { Text("Not an ad") }
+                        if (!editing) TextButton({ lib.notAnAd(e.guid, ad) }) { Text("Not an ad") }
                     }
                 }
+                val selected = sel != null && i in sel
                 Row(
                     Modifier.fillMaxWidth()
-                        .then(if (ad != null) Modifier.background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.12f)) else Modifier)
-                        .clickable { onPlayAt(e, seg.t0) }
+                        .then(
+                            when {
+                                selected -> Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
+                                ad != null -> Modifier.background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.12f))
+                                else -> Modifier
+                            }
+                        )
+                        .clickable {
+                            if (!editing) onPlayAt(e, seg.t0)
+                            else if (selA == null || selB != null) { selA = i; selB = null }
+                            else selB = i
+                        }
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 ) {
                     Text(fmt(seg.t0), Modifier.width(56.dp), style = MaterialTheme.typography.labelSmall,
@@ -568,6 +596,31 @@ private fun Details(
                 Text("Transcribing… ${fmt(t.doneMs)} done so far", Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
             }
         }
+    }
+    val t = transcript
+    if (editing && t != null) Surface(
+        Modifier.align(Alignment.BottomCenter).fillMaxWidth(), tonalElevation = 8.dp, shadowElevation = 8.dp,
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+            if (sel == null || sel.last >= t.segments.size) {
+                Text("Tap the first line of the section you want to change.", style = MaterialTheme.typography.bodyMedium)
+            } else {
+                val start = t.segments[sel.first].t0
+                val end = t.segments[sel.last].t1
+                Text(
+                    (if (selB == null) "Now tap the last line · " else "") +
+                        "${sel.last - sel.first + 1} line${if (sel.last > sel.first) "s" else ""} · ${fmt(start)}–${fmt(end)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button({ lib.editAds(e.guid, start, end, isAd = true); selA = null; selB = null }) { Text("Ad") }
+                    OutlinedButton({ lib.editAds(e.guid, start, end, isAd = false); selA = null; selB = null }) { Text("Not an ad") }
+                    TextButton({ selA = null; selB = null }) { Text("Clear") }
+                }
+            }
+        }
+    }
     }
 }
 
