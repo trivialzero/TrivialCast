@@ -29,7 +29,46 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 data class Segment(val t0: Long, val t1: Long, val text: String)
 data class AdRange(val start: Long, val end: Long, val reason: String)
-data class Transcript(val segments: List<Segment>, val doneMs: Long, val complete: Boolean, val ads: List<AdRange>)
+data class Transcript(
+    val segments: List<Segment>, val doneMs: Long, val complete: Boolean, val ads: List<AdRange>,
+    val edited: Boolean = false, // true once the user changed the cuts by hand
+)
+
+/** Phrases learned from the user's edits for one show. */
+data class Learned(val ad: MutableSet<String> = mutableSetOf(), val notAd: MutableSet<String> = mutableSetOf())
+
+object LearnStore {
+    private val stop = setOf(
+        "the", "a", "an", "and", "or", "but", "to", "of", "in", "on", "for", "with", "is", "it", "that", "this", "i", "you",
+        "we", "they", "he", "she", "be", "was", "are", "so", "like", "just", "know", "yeah", "um", "uh", "at", "as", "do",
+        "not", "have", "my", "your", "our", "me", "if", "all", "what", "there", "can", "about", "from",
+    )
+
+    /** Three-word phrases, skipping ones made only of filler words. */
+    fun shingles(text: String): Set<String> {
+        val w = text.lowercase().replace(Regex("[^a-z0-9.%/' ]"), " ").split(Regex("\\s+")).map { it.trim('.', '\'') }.filter { it.isNotEmpty() }
+        return (0..w.size - 3).map { w.subList(it, it + 3) }.filter { g -> g.any { it !in stop } }.map { it.joinToString(" ") }.toSet()
+    }
+
+    private fun file(ctx: Context, feedUrl: String) =
+        File(File(ctx.filesDir, "learned").apply { mkdirs() }, Integer.toHexString(feedUrl.hashCode()) + ".json")
+
+    fun load(ctx: Context, feedUrl: String): Learned = try {
+        val o = JSONObject(file(ctx, feedUrl).readText())
+        fun set(k: String) = o.getJSONArray(k).let { a -> (0 until a.length()).map { a.getString(it) }.toMutableSet() }
+        Learned(set("ad"), set("notAd"))
+    } catch (_: Exception) {
+        Learned()
+    }
+
+    fun save(ctx: Context, feedUrl: String, l: Learned) {
+        // Keep the newest phrases if a show piles up too many.
+        val o = JSONObject().put("ad", JSONArray(l.ad.toList().takeLast(1500))).put("notAd", JSONArray(l.notAd.toList().takeLast(1500)))
+        file(ctx, feedUrl).writeText(o.toString())
+    }
+
+    fun forget(ctx: Context, feedUrl: String) { file(ctx, feedUrl).delete() }
+}
 
 // ---------- speech-to-text (whisper.cpp through JNI) ----------
 
@@ -157,10 +196,19 @@ object AdDetector {
     )
     private val resume = listOf("and we're back", "now back to", "back to the show", "let's get back", "back to our")
 
-    fun detect(segs: List<Segment>): List<AdRange> {
+    fun detect(segs: List<Segment>, learned: Learned? = null): List<AdRange> {
         val score = segs.map { s ->
             val t = s.text.lowercase()
-            (if (strong.any { it in t }) 3 else 0) + weak.count { it in t }
+            val base = (if (strong.any { it in t }) 3 else 0) + weak.count { it in t }
+            if (learned == null || (learned.ad.isEmpty() && learned.notAd.isEmpty())) return@map base
+            val sh = LearnStore.shingles(s.text)
+            val adHits = sh.count { it in learned.ad }
+            val notHits = sh.count { it in learned.notAd }
+            when {
+                adHits >= 2 -> maxOf(base, 3) + 1 // a sponsor this show has run before
+                notHits >= 2 && adHits == 0 -> 0 // the user said this kind of talk is the show
+                else -> base + adHits
+            }
         }
         val ads = mutableListOf<AdRange>()
         var i = 0
@@ -182,7 +230,8 @@ object AdDetector {
             }?.let { end = it.t0 }
             val len = end - start
             if ((hasStrong && total >= 4 || total >= 5) && len in 10_000..240_000) {
-                ads += AdRange(start, end, if (hasStrong) "Sponsor read" else "Ad language")
+                val learnedHit = learned != null && (i..last).any { k -> LearnStore.shingles(segs[k].text).count { it in learned.ad } >= 2 }
+                ads += AdRange(start, end, if (learnedHit) "Learned from your edits" else if (hasStrong) "Sponsor read" else "Ad language")
             }
             i = last + 1
         }
@@ -211,6 +260,7 @@ object AdStore {
                 (0 until s.length()).map { s.getJSONArray(it).let { r -> Segment(r.getLong(0), r.getLong(1), r.getString(2)) } },
                 o.optLong("doneMs"), o.optBoolean("complete"),
                 (0 until a.length()).map { a.getJSONArray(it).let { r -> AdRange(r.getLong(0), r.getLong(1), r.getString(2)) } },
+                o.optBoolean("edited"),
             )
         }
     } catch (_: Exception) {
@@ -221,7 +271,7 @@ object AdStore {
         val o = JSONObject()
             .put("segments", JSONArray().apply { t.segments.forEach { put(JSONArray().put(it.t0).put(it.t1).put(it.text)) } })
             .put("ads", JSONArray().apply { t.ads.forEach { put(JSONArray().put(it.start).put(it.end).put(it.reason)) } })
-            .put("doneMs", t.doneMs).put("complete", t.complete)
+            .put("doneMs", t.doneMs).put("complete", t.complete).put("edited", t.edited)
         val f = file(ctx, guid)
         val tmp = File(f.path + ".tmp")
         tmp.writeText(o.toString())
@@ -358,7 +408,7 @@ object AdScan {
         }
         if (stopped()) return
         step("Step 3 of 3: Finding ads in the transcript")
-        val ads = AdDetector.detect(segs)
+        val ads = AdDetector.detect(segs, withContext(Dispatchers.IO) { LearnStore.load(ctx, e.feedUrl) })
         withContext(Dispatchers.IO) { AdStore.save(ctx, e.guid, Transcript(segs, doneMs, true, ads)) }
         withContext(Dispatchers.Main) {
             lib.adProgress.remove(e.guid)

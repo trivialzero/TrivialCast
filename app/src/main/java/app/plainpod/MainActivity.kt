@@ -188,7 +188,7 @@ private fun App(lib: Library, controller: MediaController?) {
                             var confirm by remember { mutableStateOf(false) }
                             var skips by remember { mutableStateOf(false) }
                             IconButton({ skips = true }) { Icon(Icons.Default.Tune, "Skip intro and outro") }
-                            if (skips) lib.podcast(screen.feedUrl)?.let { p -> SkipDialog(p, { skips = false }) { a, b -> lib.setSkips(p.feedUrl, a, b) } }
+                            if (skips) lib.podcast(screen.feedUrl)?.let { p -> SkipDialog(lib, p, { skips = false }) { a, b -> lib.setSkips(p.feedUrl, a, b) } }
                             IconButton({ confirm = true }) { Icon(Icons.Default.Delete, "Unsubscribe") }
                             if (confirm) AlertDialog(
                                 onDismissRequest = { confirm = false },
@@ -279,7 +279,8 @@ private fun Home(
 }
 
 @Composable
-private fun SkipDialog(p: Podcast, onDismiss: () -> Unit, onSave: (Int, Int) -> Unit) {
+private fun SkipDialog(lib: Library, p: Podcast, onDismiss: () -> Unit, onSave: (Int, Int) -> Unit) {
+    var learned by remember { mutableStateOf(lib.learnedCount(p.feedUrl)) }
     var intro by remember { mutableStateOf(if (p.skipIntroSec > 0) "${p.skipIntroSec}" else "") }
     var outro by remember { mutableStateOf(if (p.skipOutroSec > 0) "${p.skipOutroSec}" else "") }
     val numbers = KeyboardOptions(keyboardType = KeyboardType.Number)
@@ -295,6 +296,14 @@ private fun SkipDialog(p: Podcast, onDismiss: () -> Unit, onSave: (Int, Int) -> 
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(outro, { outro = it.filter(Char::isDigit).take(4) }, label = { Text("Skip outro (seconds)") },
                     keyboardOptions = numbers, singleLine = true)
+                if (lib.adDetect) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("Ad finder has learned ${learned.first} ad phrases and ${learned.second} show phrases from your edits to this show.",
+                        style = MaterialTheme.typography.bodySmall)
+                    if (learned.first + learned.second > 0) TextButton({
+                        lib.forgetLearned(p.feedUrl); learned = lib.learnedCount(p.feedUrl)
+                    }) { Text("Forget what it learned") }
+                }
             }
         },
         confirmButton = {
@@ -537,7 +546,7 @@ private fun Details(
                 }
                 if (transcript?.complete == true) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (editing) Text("Tap the first and last line of a section, then choose Ad or Not an ad.",
+                        if (editing) Text("Tap the first and last line of a section, then choose Ad or Not an ad. Your edits teach the ad finder for this show.",
                             Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                         else Spacer(Modifier.weight(1f))
                         TextButton({ editing = !editing; selA = null; selB = null }) {

@@ -98,19 +98,56 @@ class Library private constructor(val context: Context) {
             } else merged += a
         }
         val ads = merged.filter { it.end - it.start >= 1_000 }
-        AdStore.save(context, guid, t.copy(ads = ads))
+        AdStore.save(context, guid, t.copy(ads = ads, edited = true))
         forgetAds(guid)
         update(guid) { it.copy(adStatus = "done", adCount = ads.size, adCutMs = ads.sumOf { a -> a.end - a.start }) }
+        learn(guid, t, start, end, isAd, ads)
+    }
+
+    /** Teaches the show's ad finder from an edit, then rechecks the show's other episodes. */
+    private fun learn(guid: String, t: Transcript, start: Long, end: Long, isAd: Boolean, adsNow: List<AdRange>) {
+        val feed = episodes[guid]?.feedUrl ?: return
+        val l = LearnStore.load(context, feed)
+        val inside = t.segments.filter { it.t0 < end && it.t1 > start }
+        val sh = inside.flatMap { LearnStore.shingles(it.text) }.toSet()
+        if (isAd) {
+            // Only phrases that don't also turn up in the show's own talk in this episode.
+            val showTalk = t.segments.filter { s -> adsNow.none { s.t0 < it.end && s.t1 > it.start } }
+                .flatMap { LearnStore.shingles(it.text) }.toSet()
+            val add = sh - showTalk
+            l.ad += add; l.notAd -= add
+        } else {
+            l.notAd += sh; l.ad -= sh
+        }
+        LearnStore.save(context, feed, l)
+        recheckShow(feed, except = guid)
+    }
+
+    /** Re-runs ad finding (cheap: transcripts are saved) on a show's episodes the user hasn't edited. */
+    fun recheckShow(feed: String, except: String? = null) {
+        val l = LearnStore.load(context, feed)
+        for (e in episodesOf(feed)) {
+            if (e.guid == except || e.adStatus != "done") continue
+            val t = AdStore.load(context, e.guid) ?: continue
+            if (!t.complete || t.edited) continue
+            val ads = AdDetector.detect(t.segments, l)
+            if (ads == t.ads) continue
+            AdStore.save(context, e.guid, t.copy(ads = ads))
+            forgetAds(e.guid)
+            update(e.guid, persist = false) { it.copy(adCount = ads.size, adCutMs = ads.sumOf { a -> a.end - a.start }) }
+        }
+        save()
+    }
+
+    fun learnedCount(feed: String) = LearnStore.load(context, feed).let { it.ad.size to it.notAd.size }
+
+    fun forgetLearned(feed: String) {
+        LearnStore.forget(context, feed)
+        recheckShow(feed)
     }
 
     /** The user says a detected ad is really part of the show: stop skipping it for good. */
-    fun notAnAd(guid: String, ad: AdRange) {
-        val t = AdStore.load(context, guid) ?: return
-        val ads = t.ads.filter { it != ad }
-        AdStore.save(context, guid, t.copy(ads = ads))
-        forgetAds(guid)
-        update(guid) { it.copy(adCount = ads.size, adCutMs = ads.sumOf { a -> a.end - a.start }) }
-    }
+    fun notAnAd(guid: String, ad: AdRange) = editAds(guid, ad.start, ad.end, isAd = false)
     private val file = File(context.filesDir, "library.json")
 
     init { load() }
