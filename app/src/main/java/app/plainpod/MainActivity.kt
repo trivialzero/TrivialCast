@@ -230,9 +230,9 @@ private fun Home(
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     Column {
-        TabRow(tab) {
-            listOf("Shows", "Latest", "Queue", "Downloads").forEachIndexed { i, t ->
-                Tab(tab == i, { tab = i }, text = { Text(t) })
+        ScrollableTabRow(tab, edgePadding = 0.dp) {
+            listOf("Latest", "Queue", "Downloads", "Subscriptions").forEachIndexed { i, t ->
+                Tab(tab == i, { tab = i }, text = { Text(t, maxLines = 1) })
             }
         }
         if (lib.podcasts.isEmpty()) Column(
@@ -246,7 +246,7 @@ private fun Home(
             OutlinedButton(onImport) { Icon(Icons.Default.FileOpen, null); Spacer(Modifier.width(8.dp)); Text("Import a list (OPML)") }
         }
         else when (tab) {
-            0 -> LazyColumn {
+            else -> LazyColumn {
                 items(lib.podcasts.sortedBy { it.title.lowercase() }, key = { it.feedUrl }) { p ->
                     val unplayed = lib.episodes.values.count { it.feedUrl == p.feedUrl && !it.played }
                     Row(
@@ -262,9 +262,9 @@ private fun Home(
                     }
                 }
             }
-            1 -> EpisodeList(lib, lib.latest(), progress, showPodcast = true, onOpen = onEpisode, onPlay = onPlay)
-            2 -> QueueList(lib, onOpen = onEpisode, onPlay = onPlay)
-            else -> {
+            0 -> EpisodeList(lib, lib.latest(), progress, showPodcast = true, onOpen = onEpisode, onPlay = onPlay)
+            1 -> QueueList(lib, onOpen = onEpisode, onPlay = onPlay)
+            2 -> {
                 val d = lib.downloaded()
                 if (d.isEmpty()) Empty("Nothing downloaded yet. New episodes download automatically; change that in Settings.")
                 else EpisodeList(lib, d, progress, showPodcast = true, onOpen = onEpisode, onPlay = onPlay)
