@@ -164,6 +164,16 @@ class Library private constructor(val context: Context) {
         detectorVersion = AdDetector.VERSION
     }
 
+    /** Throws away an episode's transcript and cuts and transcribes it again from scratch. */
+    fun redoTranscript(guid: String) {
+        AdStore.delete(context, guid)
+        forgetAds(guid)
+        adProgress.remove(guid)
+        adStep.remove(guid)
+        update(guid) { it.copy(adStatus = "", adCount = 0, adCutMs = 0) }
+        AdScan.runNow(context, this, guid)
+    }
+
     fun learnedCount(feed: String) = LearnStore.load(context, feed).let { it.ad.size to it.notAd.size }
 
     fun forgetLearned(feed: String) {

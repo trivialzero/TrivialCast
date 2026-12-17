@@ -100,16 +100,16 @@ object Whisper {
     init { System.loadLibrary("trivialcast_whisper") }
 
     @JvmStatic external fun nativeInit(path: String): Long
-    @JvmStatic external fun nativeTranscribe(handle: Long, samples: FloatArray, threads: Int): ByteArray
+    @JvmStatic external fun nativeTranscribe(handle: Long, samples: FloatArray, threads: Int, careful: Int): ByteArray
     @JvmStatic external fun nativeFree(handle: Long)
 
-    fun transcribe(handle: Long, samples: FloatArray): List<Segment> {
+    fun transcribe(handle: Long, samples: FloatArray, careful: Boolean = false): List<Segment> {
         val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
         val segs = mutableListOf<Segment>()
         var cur: Segment? = null
         val words = mutableListOf<Word>()
         fun flush() { cur?.let { segs += it.copy(words = words.toList()) }; words.clear() }
-        for (line in String(nativeTranscribe(handle, samples, threads), Charsets.UTF_8).lines()) {
+        for (line in String(nativeTranscribe(handle, samples, threads, if (careful) 1 else 0), Charsets.UTF_8).lines()) {
             val p = line.split('\t', limit = 4)
             if (p.size < 4) continue
             val t0 = p[1].toLongOrNull() ?: 0
@@ -216,10 +216,64 @@ class AudioDecoder(path: String) : Closeable {
         return if (size == 0) null else out.copyOf(size)
     }
 
+    /** Hands samples back so the next read starts with them. */
+    fun unread(samples: FloatArray) { leftover = samples + leftover }
+
     override fun close() {
         runCatching { codec.stop() }
         codec.release()
         ex.release()
+    }
+}
+
+// ---------- chunking and gap repair ----------
+
+object Chunking {
+    private const val RATE = 16_000
+
+    private fun rms(a: FloatArray, from: Int, to: Int): Double {
+        var sum = 0.0
+        for (i in from until to) sum += a[i] * a[i]
+        return if (to > from) kotlin.math.sqrt(sum / (to - from)) else 0.0
+    }
+
+    /** The quietest 100 ms point in the last 10 seconds of the chunk. */
+    fun quietSplit(a: FloatArray): Int {
+        val win = RATE / 10
+        var best = a.size
+        var bestRms = Double.MAX_VALUE
+        var i = (a.size - RATE * 10).coerceAtLeast(0)
+        while (i + win <= a.size) {
+            val r = rms(a, i, i + win)
+            if (r < bestRms) { bestRms = r; best = i + win / 2 }
+            i += win / 2
+        }
+        return best.coerceIn(RATE, a.size)
+    }
+
+    /**
+     * Transcribes a chunk, then looks for stretches of 5+ seconds with sound but no text
+     * (the speech model sometimes skips a window) and retries just those more carefully.
+     */
+    fun transcribeWithRetry(handle: Long, a: FloatArray): List<Segment> {
+        val first = Whisper.transcribe(handle, a)
+        val lenMs = a.size * 1000L / RATE
+        val edges = listOf(0L) + first.flatMap { listOf(it.t0, it.t1) } + listOf(lenMs)
+        val added = mutableListOf<Segment>()
+        for (k in edges.indices step 2) {
+            val g0 = edges[k]
+            val g1 = edges.getOrNull(k + 1) ?: break
+            if (g1 - g0 < 5_000) continue
+            val from = ((g0 - 500).coerceAtLeast(0) * RATE / 1000).toInt()
+            val to = ((g1 + 500).coerceAtMost(lenMs) * RATE / 1000).toInt().coerceAtMost(a.size)
+            if (to - from < RATE || rms(a, from, to) < 0.01) continue // silence, not missed talk
+            val offset = from * 1000L / RATE
+            Whisper.transcribe(handle, a.copyOfRange(from, to), careful = true)
+                .map { it.shifted(offset) }
+                .filter { s -> first.none { it.t0 < s.t1 && it.t1 > s.t0 } }
+                .let { added += it }
+        }
+        return (first + added).sortedBy { it.t0 }
     }
 }
 
@@ -493,10 +547,16 @@ object AdScan {
                 fun pct() = if (total > 0) (doneMs * 100 / total).coerceIn(0, 99) else 0
                 while (!stopped()) {
                     step("Step 2 of 3: Transcribing ${fmtMs(doneMs)} of ${fmtMs(total)} · ${pct()}%")
-                    val samples = dec.read(16_000 * 120) ?: break // two minutes at a time
+                    var samples = dec.read(16_000 * 120) ?: break // about two minutes at a time
+                    if (samples.size == 16_000 * 120) {
+                        // End the chunk at a quiet moment so no words are cut in half.
+                        val cut = Chunking.quietSplit(samples)
+                        dec.unread(samples.copyOfRange(cut, samples.size))
+                        samples = samples.copyOf(cut)
+                    }
                     val start = doneMs
                     if (samples.size >= 16_000) {
-                        for (s in Whisper.transcribe(handle, samples)) segs += s.shifted(start)
+                        for (s in Chunking.transcribeWithRetry(handle, samples)) segs += s.shifted(start)
                     }
                     doneMs += samples.size * 1000L / 16_000
                     AdStore.save(ctx, e.guid, Transcript(segs, doneMs, false, emptyList()))

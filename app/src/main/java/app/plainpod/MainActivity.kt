@@ -739,6 +739,17 @@ private fun Details(
                         Text(if (e.adStatus == "failed") "Try again" else "Find ads now")
                     }
                 }
+                if (transcript?.complete == true && !editing) {
+                    var confirmRedo by remember { mutableStateOf(false) }
+                    TextButton({ confirmRedo = true }) { Text("Redo transcript") }
+                    if (confirmRedo) AlertDialog(
+                        onDismissRequest = { confirmRedo = false },
+                        title = { Text("Redo the transcript?") },
+                        text = { Text("Transcribes the episode again with the latest fixes and finds ads from scratch. Your hand edits to this episode's cuts are lost, but what the show learned from them is kept.") },
+                        confirmButton = { TextButton({ confirmRedo = false; lib.redoTranscript(e.guid) }) { Text("Redo") } },
+                        dismissButton = { TextButton({ confirmRedo = false }) { Text("Cancel") } },
+                    )
+                }
                 if (transcript?.complete == true) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (editing) Text("Tap the first and last line of a section, then choose Ad or Not an ad. Your edits teach the ad finder for this show.",

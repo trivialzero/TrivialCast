@@ -19,13 +19,20 @@ static void clean(std::string &t) {
 // Returns UTF-8 lines: "S<TAB>t0_ms<TAB>t1_ms<TAB>segment text", each followed by its
 // tokens as "T<TAB>t0_ms<TAB>t1_ms<TAB>token text" (a leading space starts a new word).
 extern "C" JNIEXPORT jbyteArray JNICALL
-Java_app_plainpod_Whisper_nativeTranscribe(JNIEnv *env, jclass, jlong handle, jfloatArray samples, jint threads) {
+Java_app_plainpod_Whisper_nativeTranscribe(JNIEnv *env, jclass, jlong handle, jfloatArray samples, jint threads, jint careful) {
     auto *ctx = reinterpret_cast<whisper_context *>(handle);
     std::string out;
     if (ctx != nullptr) {
         jsize n = env->GetArrayLength(samples);
         jfloat *data = env->GetFloatArrayElements(samples, nullptr);
-        whisper_full_params wp = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+        // "Careful" is the retry pass for stretches the first pass skipped: beam search, and
+        // never throw a window away as "no speech" (music beds under talk often trip that).
+        whisper_full_params wp = whisper_full_default_params(careful ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
+        if (careful) {
+            wp.beam_search.beam_size = 5;
+            wp.no_speech_thold = 1.0f;
+            wp.logprob_thold = -10.0f;
+        }
         wp.n_threads = threads;
         wp.language = "en";
         wp.translate = false;
