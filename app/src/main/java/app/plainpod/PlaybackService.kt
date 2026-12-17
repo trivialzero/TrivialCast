@@ -127,12 +127,12 @@ class PlaybackService : MediaSessionService() {
         override fun isCommandAvailable(command: Int): Boolean =
             command in extra || super.isCommandAvailable(command)
 
-        override fun seekToNext() = next()
-        override fun seekToNextMediaItem() = next()
+        override fun seekToNext() = playQueued()
+        override fun seekToNextMediaItem() = playQueued()
         override fun seekToPrevious() = seekBack()
         override fun seekToPreviousMediaItem() = seekBack()
 
-        private fun next() {
+        private fun playQueued() {
             savePosition(persist = true)
             if (!playNext(this, Library.get(this@PlaybackService))) seekForward()
         }
