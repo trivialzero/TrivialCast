@@ -63,6 +63,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val lib = Library.get(this)
+        RefreshWorker.schedule(this, lib.autoDownload)
         setContent {
             val dark = isSystemInDarkTheme()
             MaterialTheme(colorScheme = if (dark) darkScheme else lightScheme) {
@@ -107,7 +108,9 @@ private fun App(lib: Library, controller: MediaController?) {
     val screen = stack.last()
     val scope = rememberCoroutineScope()
     val snack = remember { SnackbarHostState() }
-    var progress by remember { mutableStateOf(emptyMap<String, Float>()) }
+    var progress by remember { mutableStateOf(emptyMap<String, DownloadState>()) }
+    var settings by remember { mutableStateOf(false) }
+    if (settings) SettingsDialog(lib) { settings = false }
     var refreshing by remember { mutableStateOf(false) }
 
     BackHandler(stack.size > 1) { stack.removeAt(stack.lastIndex) }
@@ -145,25 +148,7 @@ private fun App(lib: Library, controller: MediaController?) {
     }
 
     fun play(e: Episode) {
-        val c = controller ?: return
-        val p = lib.podcast(e.feedUrl)
-        val uri = if (e.localPath.isNotEmpty() && File(e.localPath).exists()) Uri.fromFile(File(e.localPath)) else Uri.parse(e.audioUrl)
-        val item = MediaItem.Builder()
-            .setMediaId(e.guid)
-            .setUri(uri)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(e.title)
-                    .setArtist(p?.title)
-                    .setArtworkUri(p?.imageUrl?.takeIf { it.isNotEmpty() }?.let(Uri::parse))
-                    .build()
-            ).build()
-        val intro = (p?.skipIntroSec ?: 0) * 1000L
-        val start = maxOf(if (e.played) 0L else e.positionMs, intro)
-        if (e.played) lib.update(e.guid) { it.copy(played = false) }
-        c.setMediaItem(item, start)
-        c.prepare()
-        c.play()
+        startEpisode(controller ?: return, lib, e)
     }
 
     Scaffold(
@@ -192,6 +177,7 @@ private fun App(lib: Library, controller: MediaController?) {
                             if (refreshing) CircularProgressIndicator(Modifier.size(24.dp).padding(2.dp), strokeWidth = 2.dp)
                             else IconButton(::refresh) { Icon(Icons.Default.Refresh, "Refresh") }
                             IconButton({ stack.add(Screen.Search) }) { Icon(Icons.Default.Add, "Add a show") }
+                            IconButton({ settings = true }) { Icon(Icons.Default.Settings, "Settings") }
                         }
                         Screen.Search -> IconButton({ importer.launch(arrayOf("*/*")) }) {
                             Icon(Icons.Default.FileOpen, "Import OPML file")
@@ -239,13 +225,13 @@ private fun App(lib: Library, controller: MediaController?) {
 
 @Composable
 private fun Home(
-    lib: Library, progress: Map<String, Float>, onAdd: () -> Unit, onImport: () -> Unit,
+    lib: Library, progress: Map<String, DownloadState>, onAdd: () -> Unit, onImport: () -> Unit,
     onShow: (String) -> Unit, onEpisode: (Episode) -> Unit, onPlay: (Episode) -> Unit,
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     Column {
         TabRow(tab) {
-            listOf("Shows", "Latest", "Downloaded").forEachIndexed { i, t ->
+            listOf("Shows", "Latest", "Queue", "Downloads").forEachIndexed { i, t ->
                 Tab(tab == i, { tab = i }, text = { Text(t) })
             }
         }
@@ -277,9 +263,10 @@ private fun Home(
                 }
             }
             1 -> EpisodeList(lib, lib.latest(), progress, showPodcast = true, onOpen = onEpisode, onPlay = onPlay)
+            2 -> QueueList(lib, onOpen = onEpisode, onPlay = onPlay)
             else -> {
                 val d = lib.downloaded()
-                if (d.isEmpty()) Empty("Nothing downloaded yet.")
+                if (d.isEmpty()) Empty("Nothing downloaded yet. New episodes download automatically; change that in Settings.")
                 else EpisodeList(lib, d, progress, showPodcast = true, onOpen = onEpisode, onPlay = onPlay)
             }
         }
@@ -321,7 +308,7 @@ private fun Empty(text: String) {
 
 @Composable
 private fun EpisodeList(
-    lib: Library, list: List<Episode>, progress: Map<String, Float>, showPodcast: Boolean,
+    lib: Library, list: List<Episode>, progress: Map<String, DownloadState>, showPodcast: Boolean,
     onOpen: (Episode) -> Unit, onPlay: (Episode) -> Unit,
 ) {
     LazyColumn {
@@ -340,8 +327,11 @@ private fun EpisodeList(
                         fontWeight = if (e.played) FontWeight.Normal else FontWeight.SemiBold,
                         color = if (e.played) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f) else Color.Unspecified,
                     )
-                    Text(meta(e), style = MaterialTheme.typography.bodySmall)
+                    val st = progress[e.guid]
+                    Text(st?.label ?: meta(e), style = MaterialTheme.typography.bodySmall,
+                        color = if (st != null) MaterialTheme.colorScheme.secondary else Color.Unspecified)
                 }
+                QueueButton(lib, e)
                 DownloadButton(lib, e, progress[e.guid])
                 IconButton({ onPlay(e) }) { Icon(Icons.Default.PlayArrow, "Play") }
             }
@@ -350,7 +340,76 @@ private fun EpisodeList(
 }
 
 @Composable
-private fun DownloadButton(lib: Library, e: Episode, p: Float?) {
+private fun QueueButton(lib: Library, e: Episode) {
+    val queued = e.guid in lib.queue
+    IconButton({ if (queued) lib.dequeue(e.guid) else lib.enqueue(e.guid) }) {
+        if (queued) Icon(Icons.Default.PlaylistAddCheck, "Remove from queue", tint = MaterialTheme.colorScheme.secondary)
+        else Icon(Icons.Default.PlaylistAdd, "Add to queue")
+    }
+}
+
+@Composable
+private fun QueueList(lib: Library, onOpen: (Episode) -> Unit, onPlay: (Episode) -> Unit) {
+    val items = lib.queue.mapNotNull { lib.episodes[it] }
+    if (items.isEmpty()) return Empty("Your queue is empty. Tap the list icon on any episode to add it. When an episode ends, the next one in the queue plays.")
+    LazyColumn {
+        items(items, key = { it.guid }) { e ->
+            val i = lib.queue.indexOf(e.guid)
+            Row(
+                Modifier.fillMaxWidth().clickable { onOpen(e) }.padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("${i + 1}", Modifier.width(24.dp), style = MaterialTheme.typography.labelLarge)
+                Art(lib.podcast(e.feedUrl)?.imageUrl.orEmpty(), 40)
+                Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                    Text(e.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                    Text(meta(e), style = MaterialTheme.typography.bodySmall)
+                }
+                IconButton({ lib.move(e.guid, -1) }, enabled = i > 0) { Icon(Icons.Default.KeyboardArrowUp, "Move up") }
+                IconButton({ lib.move(e.guid, 1) }, enabled = i < lib.queue.lastIndex) { Icon(Icons.Default.KeyboardArrowDown, "Move down") }
+                IconButton({ lib.dequeue(e.guid) }) { Icon(Icons.Default.Close, "Remove from queue") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsDialog(lib: Library, onDismiss: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var auto by remember { mutableStateOf(lib.autoDownload) }
+    var wifi by remember { mutableStateOf(lib.wifiOnly) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Settings") },
+        text = {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Download new episodes automatically", Modifier.weight(1f))
+                    Switch(auto, { auto = it })
+                }
+                Text("Checks your shows every few hours and downloads up to 3 new episodes per show.",
+                    style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Only on Wi-Fi", Modifier.weight(1f))
+                    Switch(wifi, { wifi = it }, enabled = auto)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton({
+                lib.autoDownload = auto; lib.wifiOnly = wifi
+                RefreshWorker.schedule(ctx, auto)
+                onDismiss()
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun DownloadButton(lib: Library, e: Episode, state: DownloadState?) {
+    val p = state?.fraction
     when {
         e.localPath.isNotEmpty() -> IconButton({ lib.deleteDownload(e.guid) }) {
             Icon(Icons.Default.DownloadDone, "Delete download", tint = MaterialTheme.colorScheme.secondary)
@@ -379,7 +438,7 @@ private fun fmt(ms: Long): String {
 }
 
 @Composable
-private fun Details(lib: Library, e: Episode, progress: Map<String, Float>, onPlay: (Episode) -> Unit) {
+private fun Details(lib: Library, e: Episode, progress: Map<String, DownloadState>, onPlay: (Episode) -> Unit) {
     val p = lib.podcast(e.feedUrl)
     LazyColumn(Modifier.fillMaxSize().padding(16.dp)) {
         item {
@@ -387,7 +446,7 @@ private fun Details(lib: Library, e: Episode, progress: Map<String, Float>, onPl
                 Art(p?.imageUrl.orEmpty(), 72)
                 Column(Modifier.padding(start = 14.dp).weight(1f)) {
                     Text(p?.title.orEmpty(), style = MaterialTheme.typography.labelLarge)
-                    Text(meta(e), style = MaterialTheme.typography.bodySmall)
+                    Text(progress[e.guid]?.label ?: meta(e), style = MaterialTheme.typography.bodySmall)
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -397,6 +456,7 @@ private fun Details(lib: Library, e: Episode, progress: Map<String, Float>, onPl
                 Button({ onPlay(e) }) { Icon(Icons.Default.PlayArrow, null); Text("Play") }
                 Spacer(Modifier.width(8.dp))
                 DownloadButton(lib, e, progress[e.guid])
+                QueueButton(lib, e)
                 TextButton({ lib.update(e.guid) { it.copy(played = !it.played, positionMs = 0) } }) {
                     Text(if (e.played) "Mark unplayed" else "Mark played")
                 }

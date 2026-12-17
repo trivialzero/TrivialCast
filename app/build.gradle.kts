@@ -52,4 +52,5 @@ dependencies {
     implementation("androidx.media3:media3-session:1.5.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.google.guava:guava:33.3.1-android")
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
 }

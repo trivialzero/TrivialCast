@@ -42,12 +42,15 @@ data class Episode(
     val localPath: String = "",
 )
 
+data class DownloadState(val fraction: Float, val label: String)
+
 data class SearchResult(val title: String, val author: String, val feedUrl: String, val imageUrl: String)
 
 /** Everything the app knows, kept in one JSON file. */
 class Library private constructor(val context: Context) {
     val podcasts = mutableStateListOf<Podcast>()
     val episodes = mutableStateMapOf<String, Episode>() // keyed by guid
+    val queue = mutableStateListOf<String>() // guids, in play order
     private val file = File(context.filesDir, "library.json")
 
     init { load() }
@@ -57,7 +60,30 @@ class Library private constructor(val context: Context) {
 
     fun latest(limit: Int = 100) = episodes.values.sortedByDescending { it.published }.take(limit)
 
-    fun downloaded() = episodes.values.filter { it.localPath.isNotEmpty() }.sortedByDescending { it.published }
+    /** Downloaded and still-downloading episodes, newest first. */
+    fun downloaded() = episodes.values.filter { it.localPath.isNotEmpty() || it.downloadId >= 0 }
+        .sortedWith(compareBy<Episode> { it.localPath.isNotEmpty() }.thenByDescending { it.published })
+
+    // ---------- settings ----------
+
+    private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    var autoDownload: Boolean
+        get() = prefs.getBoolean("autoDownload", true)
+        set(v) { prefs.edit().putBoolean("autoDownload", v).apply() }
+    var wifiOnly: Boolean
+        get() = prefs.getBoolean("wifiOnly", true)
+        set(v) { prefs.edit().putBoolean("wifiOnly", v).apply() }
+
+    // ---------- play queue ----------
+
+    fun enqueue(guid: String) { if (guid !in queue) { queue.add(guid); save() } }
+    fun dequeue(guid: String) { if (queue.remove(guid)) save() }
+    fun move(guid: String, by: Int) {
+        val i = queue.indexOf(guid)
+        val j = i + by
+        if (i < 0 || j !in queue.indices) return
+        queue.removeAt(i); queue.add(j, guid); save()
+    }
 
     fun podcast(feedUrl: String) = podcasts.firstOrNull { it.feedUrl == feedUrl }
 
@@ -85,7 +111,7 @@ class Library private constructor(val context: Context) {
     }
 
     fun unsubscribe(feedUrl: String) {
-        episodesOf(feedUrl).forEach { deleteDownload(it.guid, save = false); episodes.remove(it.guid) }
+        episodesOf(feedUrl).forEach { deleteDownload(it.guid, save = false); episodes.remove(it.guid); queue.remove(it.guid) }
         podcasts.removeAll { it.feedUrl == feedUrl }
         save()
     }
@@ -100,7 +126,14 @@ class Library private constructor(val context: Context) {
                 if (i >= 0) podcasts[i] = fresh.copy(
                     feedUrl = p.feedUrl, skipIntroSec = podcasts[i].skipIntroSec, skipOutroSec = podcasts[i].skipOutroSec,
                 )
-                merge(eps.map { it.copy(feedUrl = p.feedUrl) })
+                val added = merge(eps.map { it.copy(feedUrl = p.feedUrl) })
+                if (autoDownload) {
+                    // Only genuinely new episodes from the last week, so a feed rewrite never pulls a whole back catalogue.
+                    val weekAgo = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
+                    added.mapNotNull { episodes[it] }.filter { it.published > weekAgo }
+                        .sortedByDescending { it.published }.take(3)
+                        .forEach { download(it.guid, auto = true) }
+                }
             } catch (e: Exception) {
                 failed++
             }
@@ -109,14 +142,18 @@ class Library private constructor(val context: Context) {
         return failed
     }
 
-    private fun merge(fresh: List<Episode>) {
+    /** Adds or updates episodes and returns the guids that are new. */
+    private fun merge(fresh: List<Episode>): List<String> {
+        val added = mutableListOf<String>()
         for (e in fresh) {
             val old = episodes[e.guid]
+            if (old == null) added += e.guid
             episodes[e.guid] = if (old == null) e else e.copy(
                 positionMs = old.positionMs, played = old.played,
                 downloadId = old.downloadId, localPath = old.localPath,
             )
         }
+        return added
     }
 
     private suspend fun fetchFeed(feedUrl: String): Pair<Podcast, List<Episode>> = withContext(Dispatchers.IO) {
@@ -219,7 +256,7 @@ class Library private constructor(val context: Context) {
 
     private val dm get() = context.getSystemService(DownloadManager::class.java)
 
-    fun download(guid: String) {
+    fun download(guid: String, auto: Boolean = false) {
         val e = episodes[guid] ?: return
         if (e.downloadId >= 0 || e.localPath.isNotEmpty()) return
         val name = "ep_" + Integer.toHexString(guid.hashCode()) + ".mp3"
@@ -227,38 +264,61 @@ class Library private constructor(val context: Context) {
             .setTitle(e.title)
             .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_PODCASTS, name)
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
+            .setAllowedOverMetered(!(auto && wifiOnly))
         val id = dm.enqueue(req)
         update(guid) { it.copy(downloadId = id) }
     }
 
-    /** Progress 0..1 of running downloads, keyed by guid. Also finalises finished ones. */
-    fun pollDownloads(): Map<String, Float> {
+    /** Live state of each unfinished download, keyed by guid. Also finalises finished ones. */
+    fun pollDownloads(): Map<String, DownloadState> {
         val pending = episodes.values.filter { it.downloadId >= 0 }
         if (pending.isEmpty()) return emptyMap()
-        val progress = mutableMapOf<String, Float>()
+        val states = mutableMapOf<String, DownloadState>()
         for (e in pending) {
             dm.query(DownloadManager.Query().setFilterById(e.downloadId)).use { c ->
                 if (!c.moveToFirst()) { update(e.guid) { it.copy(downloadId = -1) }; return@use }
                 val status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                val reason = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+                val done = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                val total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                val fraction = if (total > 0) done.toFloat() / total else 0f
                 when (status) {
                     DownloadManager.STATUS_SUCCESSFUL -> {
                         val uri = c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI))
                         val path = Uri.parse(uri).path.orEmpty()
                         update(e.guid) { it.copy(downloadId = -1, localPath = path) }
+                        onDownloaded?.invoke(e.guid)
                     }
                     DownloadManager.STATUS_FAILED -> {
                         dm.remove(e.downloadId)
                         update(e.guid) { it.copy(downloadId = -1) }
                     }
-                    else -> {
-                        val done = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
-                        val total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
-                        progress[e.guid] = if (total > 0) done.toFloat() / total else 0f
-                    }
+                    DownloadManager.STATUS_PENDING -> states[e.guid] = DownloadState(0f, "Queued")
+                    DownloadManager.STATUS_PAUSED -> states[e.guid] = DownloadState(
+                        fraction,
+                        when (reason) {
+                            DownloadManager.PAUSED_QUEUED_FOR_WIFI -> "Waiting for Wi-Fi"
+                            DownloadManager.PAUSED_WAITING_FOR_NETWORK -> "Waiting for a connection"
+                            DownloadManager.PAUSED_WAITING_TO_RETRY -> "Retrying soon"
+                            else -> "Paused"
+                        } + sizeText(done, total),
+                    )
+                    else -> states[e.guid] = DownloadState(
+                        fraction,
+                        "Downloading" + (if (total > 0) " ${(fraction * 100).toInt()}%" else "") + sizeText(done, total),
+                    )
                 }
             }
         }
-        return progress
+        return states
+    }
+
+    /** Called when a download finishes (used to queue ad detection). */
+    var onDownloaded: ((String) -> Unit)? = null
+
+    private fun sizeText(done: Long, total: Long): String {
+        fun mb(b: Long) = "%.1f".format(b / 1_048_576.0)
+        return if (total > 0) " · ${mb(done)} of ${mb(total)} MB" else if (done > 0) " · ${mb(done)} MB" else ""
     }
 
     fun deleteDownload(guid: String, save: Boolean = true) {
@@ -289,6 +349,7 @@ class Library private constructor(val context: Context) {
                     .put("downloadId", e.downloadId).put("localPath", e.localPath))
             }
         })
+        root.put("queue", JSONArray().apply { queue.forEach { put(it) } })
         val tmp = File(file.path + ".tmp")
         tmp.writeText(root.toString())
         tmp.renameTo(file)
@@ -318,6 +379,8 @@ class Library private constructor(val context: Context) {
                 )
                 episodes[e.guid] = e
             }
+            val q = root.optJSONArray("queue") ?: JSONArray()
+            for (i in 0 until q.length()) q.getString(i).let { if (it in episodes && it !in queue) queue.add(it) }
         } catch (_: Exception) {
         }
     }
