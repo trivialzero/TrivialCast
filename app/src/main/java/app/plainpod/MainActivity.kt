@@ -17,6 +17,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -197,8 +198,12 @@ private fun App(lib: Library, controller: MediaController?) {
                         is Screen.Show -> {
                             var confirm by remember { mutableStateOf(false) }
                             var skips by remember { mutableStateOf(false) }
-                            IconButton({ skips = true }) { Icon(Icons.Default.Tune, "Skip intro and outro") }
-                            if (skips) lib.podcast(screen.feedUrl)?.let { p -> SkipDialog(lib, p, { skips = false }) { a, b -> lib.setSkips(p.feedUrl, a, b) } }
+                            IconButton({ skips = true }) { Icon(Icons.Default.Tune, "Show settings") }
+                            if (skips) lib.podcast(screen.feedUrl)?.let { p -> SkipDialog(lib, p, { skips = false }) { a, b, sp ->
+                                lib.setSkips(p.feedUrl, a, b); lib.setShowSpeed(p.feedUrl, sp)
+                                val cur = controller?.currentMediaItem?.mediaId?.let { lib.episodes[it]?.feedUrl }
+                                if (cur == p.feedUrl) controller?.setPlaybackSpeed(lib.speedFor(p.feedUrl))
+                            } }
                             IconButton({ confirm = true }) { Icon(Icons.Default.Delete, "Unsubscribe") }
                             if (confirm) AlertDialog(
                                 onDismissRequest = { confirm = false },
@@ -404,16 +409,30 @@ private fun Home(
 }
 
 @Composable
-private fun SkipDialog(lib: Library, p: Podcast, onDismiss: () -> Unit, onSave: (Int, Int) -> Unit) {
+private fun SkipDialog(lib: Library, p: Podcast, onDismiss: () -> Unit, onSave: (Int, Int, Float) -> Unit) {
+    var showSpeed by remember { mutableFloatStateOf(p.speed) }
     var learned by remember { mutableStateOf(lib.learnedCount(p.feedUrl)) }
     var intro by remember { mutableStateOf(if (p.skipIntroSec > 0) "${p.skipIntroSec}" else "") }
     var outro by remember { mutableStateOf(if (p.skipOutroSec > 0) "${p.skipOutroSec}" else "") }
     val numbers = KeyboardOptions(keyboardType = KeyboardType.Number)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Skip for this show") },
+        title = { Text("Show settings") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                Text("Playback speed", style = MaterialTheme.typography.titleSmall)
+                val def = "${lib.speed}×".replace(".0×", "×")
+                Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState())) {
+                    listOf(0f, 1f, 1.25f, 1.5f, 1.75f, 2f).forEach { s ->
+                        FilterChip(
+                            selected = showSpeed == s, onClick = { showSpeed = s },
+                            label = { Text(if (s == 0f) "Default ($def)" else "${s}×".replace(".0×", "×")) },
+                            modifier = Modifier.padding(end = 6.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("Skip intro and outro", style = MaterialTheme.typography.titleSmall)
                 Text("Seconds to skip at the start and end of every episode, where pre-roll ads and credits usually sit.")
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(intro, { intro = it.filter(Char::isDigit).take(4) }, label = { Text("Skip intro (seconds)") },
@@ -432,7 +451,7 @@ private fun SkipDialog(lib: Library, p: Podcast, onDismiss: () -> Unit, onSave: 
             }
         },
         confirmButton = {
-            TextButton({ onSave(intro.toIntOrNull() ?: 0, outro.toIntOrNull() ?: 0); onDismiss() }) { Text("Save") }
+            TextButton({ onSave(intro.toIntOrNull() ?: 0, outro.toIntOrNull() ?: 0, showSpeed); onDismiss() }) { Text("Save") }
         },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
     )

@@ -33,6 +33,7 @@ fun startEpisode(player: Player, lib: Library, e: Episode, at: Long? = null) {
     if (e.played) lib.update(e.guid) { it.copy(played = false) }
     lib.dequeue(e.guid)
     player.setMediaItem(item, start)
+    player.setPlaybackSpeed(lib.speedFor(e.feedUrl)) // after the item, so the change is saved to the right show
     player.prepare()
     player.play()
 }
@@ -82,7 +83,9 @@ class PlaybackService : MediaSessionService() {
         player.setPlaybackSpeed(Library.get(this).speed)
         player.addListener(object : Player.Listener {
             override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
-                Library.get(this@PlaybackService).speed = playbackParameters.speed
+                val lib = Library.get(this@PlaybackService)
+                val feed = player.currentMediaItem?.mediaId?.let { lib.episodes[it]?.feedUrl }
+                lib.rememberSpeed(feed, playbackParameters.speed)
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {

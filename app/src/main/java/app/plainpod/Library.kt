@@ -29,6 +29,7 @@ data class Podcast(
     val imageUrl: String,
     val skipIntroSec: Int = 0,
     val skipOutroSec: Int = 0,
+    val speed: Float = 0f, // 0 = use the app-wide speed
 )
 
 data class Episode(
@@ -227,6 +228,22 @@ class Library private constructor(val context: Context) {
         return p
     }
 
+    fun setShowSpeed(feedUrl: String, speed: Float) {
+        val i = podcasts.indexOfFirst { it.feedUrl == feedUrl }
+        if (i < 0) return
+        podcasts[i] = podcasts[i].copy(speed = speed)
+        save()
+    }
+
+    /** The speed to play an episode at: its show's own speed if set, else the app-wide one. */
+    fun speedFor(feedUrl: String?): Float = feedUrl?.let { podcast(it)?.speed }?.takeIf { it > 0f } ?: speed
+
+    /** Saves a speed change made while playing: to the show if it has its own speed, else app-wide. */
+    fun rememberSpeed(feedUrl: String?, s: Float) {
+        val p = feedUrl?.let { podcast(it) }
+        if (p != null && p.speed > 0f) { if (p.speed != s) setShowSpeed(p.feedUrl, s) } else speed = s
+    }
+
     fun setSkips(feedUrl: String, intro: Int, outro: Int) {
         val i = podcasts.indexOfFirst { it.feedUrl == feedUrl }
         if (i < 0) return
@@ -249,6 +266,7 @@ class Library private constructor(val context: Context) {
                 val i = podcasts.indexOfFirst { it.feedUrl == p.feedUrl }
                 if (i >= 0) podcasts[i] = fresh.copy(
                     feedUrl = p.feedUrl, skipIntroSec = podcasts[i].skipIntroSec, skipOutroSec = podcasts[i].skipOutroSec,
+                    speed = podcasts[i].speed,
                 )
                 val added = merge(eps.map { it.copy(feedUrl = p.feedUrl) })
                 if (autoDownload) {
@@ -463,7 +481,8 @@ class Library private constructor(val context: Context) {
             podcasts.forEach { p ->
                 put(JSONObject().put("feedUrl", p.feedUrl).put("title", p.title)
                     .put("author", p.author).put("imageUrl", p.imageUrl)
-                    .put("skipIntroSec", p.skipIntroSec).put("skipOutroSec", p.skipOutroSec))
+                    .put("skipIntroSec", p.skipIntroSec).put("skipOutroSec", p.skipOutroSec)
+                    .put("speed", p.speed.toDouble()))
             }
         })
         root.put("episodes", JSONArray().apply {
@@ -507,7 +526,7 @@ class Library private constructor(val context: Context) {
                 podcasts.add(
                     Podcast(
                         o.getString("feedUrl"), o.optString("title"), o.optString("author"), o.optString("imageUrl"),
-                        o.optInt("skipIntroSec"), o.optInt("skipOutroSec"),
+                        o.optInt("skipIntroSec"), o.optInt("skipOutroSec"), o.optDouble("speed", 0.0).toFloat(),
                     )
                 )
             }
