@@ -285,7 +285,7 @@ class Library private constructor(val context: Context) {
     }
 
     fun unsubscribe(feedUrl: String) {
-        episodesOf(feedUrl).forEach { deleteDownload(it.guid, save = false); episodes.remove(it.guid); queue.remove(it.guid) }
+        episodesOf(feedUrl).forEach { deleteDownload(it.guid, save = false, keepTranscript = false); episodes.remove(it.guid); queue.remove(it.guid) }
         podcasts.removeAll { it.feedUrl == feedUrl }
         save()
     }
@@ -495,14 +495,22 @@ class Library private constructor(val context: Context) {
         return if (total > 0) " · ${mb(done)} of ${mb(total)} MB" else if (done > 0) " · ${mb(done)} MB" else ""
     }
 
-    fun deleteDownload(guid: String, save: Boolean = true) {
+    /** Deletes the audio. A finished transcript and its ad cuts are kept (they're small), so
+     *  streaming still skips ads and a re-download needn't be transcribed again. */
+    fun deleteDownload(guid: String, save: Boolean = true, keepTranscript: Boolean = true) {
         val e = episodes[guid] ?: return
         if (e.downloadId >= 0) dm.remove(e.downloadId)
         if (e.localPath.isNotEmpty()) File(e.localPath).delete()
-        AdStore.delete(context, guid)
-        forgetAds(guid)
         adProgress.remove(guid)
-        episodes[guid] = e.copy(downloadId = -1, localPath = "", adStatus = "", adCount = 0, adCutMs = 0)
+        adStep.remove(guid)
+        nowRequested.remove(guid)
+        if (keepTranscript && e.adStatus == "done") {
+            episodes[guid] = e.copy(downloadId = -1, localPath = "")
+        } else {
+            AdStore.delete(context, guid)
+            forgetAds(guid)
+            episodes[guid] = e.copy(downloadId = -1, localPath = "", adStatus = "", adCount = 0, adCutMs = 0)
+        }
         if (save) save()
     }
 

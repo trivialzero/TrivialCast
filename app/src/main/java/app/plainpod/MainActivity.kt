@@ -656,11 +656,30 @@ private fun SettingsDialog(lib: Library, onDismiss: () -> Unit) {
 @Composable
 private fun DownloadButton(lib: Library, e: Episode, state: DownloadState?) {
     val p = state?.fraction
+    var confirm by remember(e.guid) { mutableStateOf(false) }
+    if (confirm) {
+        val downloading = e.localPath.isEmpty()
+        val mb = if (downloading) 0L else File(e.localPath).length() / 1_048_576
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text(if (downloading) "Cancel this download?" else "Delete this download?") },
+            text = {
+                Text(
+                    (if (downloading) e.title else "${e.title}\n\nFrees $mb MB.") +
+                        if (e.adStatus == "done") " The transcript and ad cuts are kept." else ""
+                )
+            },
+            confirmButton = {
+                TextButton({ confirm = false; lib.deleteDownload(e.guid) }) { Text(if (downloading) "Cancel download" else "Delete") }
+            },
+            dismissButton = { TextButton({ confirm = false }) { Text("Keep") } },
+        )
+    }
     when {
-        e.localPath.isNotEmpty() -> IconButton({ lib.deleteDownload(e.guid) }) {
+        e.localPath.isNotEmpty() -> IconButton({ confirm = true }) {
             Icon(Icons.Default.DownloadDone, "Delete download", tint = MaterialTheme.colorScheme.secondary)
         }
-        e.downloadId >= 0 -> IconButton({ lib.deleteDownload(e.guid) }) {
+        e.downloadId >= 0 -> IconButton({ confirm = true }) {
             if (p != null && p > 0f) CircularProgressIndicator({ p }, Modifier.size(22.dp), strokeWidth = 2.dp)
             else CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
         }
@@ -722,7 +741,7 @@ private fun Details(
             }
             Spacer(Modifier.height(12.dp))
             Text(e.description, style = MaterialTheme.typography.bodyMedium)
-            if (e.localPath.isNotEmpty() && lib.adDetect) {
+            if ((e.localPath.isNotEmpty() || e.adStatus == "done") && lib.adDetect) {
                 Spacer(Modifier.height(20.dp))
                 Text("Transcript and ads", style = MaterialTheme.typography.titleMedium)
                 val label = adLabel(lib, e)
@@ -739,7 +758,7 @@ private fun Details(
                         Text(if (e.adStatus == "failed") "Try again" else "Find ads now")
                     }
                 }
-                if (transcript?.complete == true && !editing) {
+                if (transcript?.complete == true && !editing && e.localPath.isNotEmpty()) {
                     var confirmRedo by remember { mutableStateOf(false) }
                     TextButton({ confirmRedo = true }) { Text("Redo transcript") }
                     if (confirmRedo) AlertDialog(
@@ -766,7 +785,7 @@ private fun Details(
             }
         }
         val t = transcript
-        if (t != null && e.localPath.isNotEmpty()) {
+        if (t != null) {
             val ads = t.ads
             items(t.segments.size) { i ->
                 val seg = t.segments[i]
@@ -840,7 +859,7 @@ private fun Details(
 }
 
 private fun adLabel(lib: Library, e: Episode): String {
-    if (e.localPath.isEmpty() || !lib.adDetect) return ""
+    if (e.localPath.isEmpty() && e.adStatus != "done" || !lib.adDetect) return ""
     return when (e.adStatus) {
         "queued" -> when {
             e.guid in lib.nowRequested && !lib.modelReady -> "Step 1 of 3: Getting speech model · " + lib.modelStatus
