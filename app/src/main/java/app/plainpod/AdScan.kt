@@ -153,10 +153,12 @@ class AudioDecoder(path: String) : Closeable {
         codec.start()
     }
 
-    fun seekTo(ms: Long) {
-        if (ms <= 0) return
-        ex.seekTo(ms * 1000, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+    /** Seeks near ms and returns where decoding really restarts, since MP3 seeking is approximate. */
+    fun seekTo(ms: Long): Long {
+        if (ms <= 0) return 0
+        ex.seekTo(ms * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
         codec.flush()
+        return (ex.sampleTime / 1000).coerceAtLeast(0)
     }
 
     /** Up to n samples, or null at the end of the file. */
@@ -224,59 +226,96 @@ class AudioDecoder(path: String) : Closeable {
 // ---------- finding ads in a transcript ----------
 
 object AdDetector {
+    /** Bump when the rules change, so saved transcripts get rechecked. */
+    const val VERSION = 2
+
     private val strong = listOf(
-        "brought to you by", "sponsored by", "our sponsor", "this episode is sponsored", "support for this podcast",
-        "support for this show", "support for the show", "support for today's show", "today's sponsor",
-        "is supported by", "thanks to our sponsor", "word from our sponsor", "message from our sponsor",
+        "brought to you by", "sponsored by", "our sponsor", "this episode is sponsored", "this podcast is sponsored",
+        "support for this podcast", "support for this show", "support for the show", "support for today's",
+        "support comes from", "today's sponsor", "is supported by", "thanks to our sponsor", "word from our sponsor",
+        "message from our sponsor", "this message comes from", "presented by", "in partnership with", "paid for by",
+        "the following is a paid", "this is a paid", "advertisement", "funding for this", "made possible by",
     )
     private val weak = listOf(
-        "promo code", "use code", "offer code", "discount code", "percent off", "% off", "free trial", ".com/",
-        "dot com slash", "slash podcast", "go to ", "visit ", "head to ", "sign up", "terms apply", "download the app",
-        "first month", "free shipping", "limited time", "special offer", "money back", "subscription", "your first order",
-        "exclusive offer", "risk free", "today only", "check out ", "at checkout",
+        "promo code", "use code", "offer code", "discount code", "code at checkout", "percent off", "% off",
+        "dollars off", "save up to", "free trial", "try it free", "start your free", ".com", "dot com", "slash podcast",
+        "go to ", "visit ", "head to ", "head over to", "learn more at", "find out more", "sign up", "terms apply",
+        "terms and conditions", "conditions apply", "restrictions apply", "see site for details", "member fdic",
+        "not available in all states", "download the app", "app store", "google play", "first month", "first order",
+        "free shipping", "limited time", "special offer", "exclusive offer", "money back", "risk free", "today only",
+        "at checkout", "new customers", "order now", "shop now", "sign up today", "get started today", "cash back",
+        "1-800", "eight hundred", "available now", "available wherever", "subscription", "listeners get", "our listeners",
+        "special deal", "for a limited", "act now", "call now", "get yours", "unlock", "upgrade your", "per month",
     )
-    private val resume = listOf("and we're back", "now back to", "back to the show", "let's get back", "back to our")
+    // Host lines that lead into or out of a break: the ad starts after / ends before them.
+    private val breakIn = listOf(
+        "right back", "after the break", "after this break", "quick break", "short break", "stick around",
+        "after these messages", "take a break", "a quick word from", "pay the bills",
+    )
+    private val resume = listOf(
+        "and we're back", "we're back", "now back to", "back to the show", "let's get back", "back to our",
+        "back to the episode", "welcome back", "back to our conversation", "back to the interview",
+    )
+
+    private fun score(s: Segment, learned: Learned?): Int {
+        val t = s.text.lowercase()
+        val base = (if (strong.any { it in t }) 3 else 0) + weak.count { it in t }
+        if (learned == null || (learned.ad.isEmpty() && learned.notAd.isEmpty())) return base
+        val sh = LearnStore.shingles(s.text)
+        val adHits = sh.count { it in learned.ad }
+        val notHits = sh.count { it in learned.notAd }
+        return when {
+            adHits >= 2 -> maxOf(base, 3) + 1 // a sponsor this show has run before
+            notHits >= 2 && adHits == 0 -> 0 // the user said this kind of talk is the show
+            else -> base + adHits
+        }
+    }
 
     fun detect(segs: List<Segment>, learned: Learned? = null): List<AdRange> {
-        val score = segs.map { s ->
-            val t = s.text.lowercase()
-            val base = (if (strong.any { it in t }) 3 else 0) + weak.count { it in t }
-            if (learned == null || (learned.ad.isEmpty() && learned.notAd.isEmpty())) return@map base
-            val sh = LearnStore.shingles(s.text)
-            val adHits = sh.count { it in learned.ad }
-            val notHits = sh.count { it in learned.notAd }
-            when {
-                adHits >= 2 -> maxOf(base, 3) + 1 // a sponsor this show has run before
-                notHits >= 2 && adHits == 0 -> 0 // the user said this kind of talk is the show
-                else -> base + adHits
-            }
-        }
-        val ads = mutableListOf<AdRange>()
+        val sc = segs.map { score(it, learned) }
+        fun lower(i: Int) = segs[i].text.lowercase()
+        // Clusters of ad-ish lines within 45 seconds of each other, as [first, last] line indexes.
+        val found = mutableListOf<Triple<Int, Int, String>>()
         var i = 0
         while (i < segs.size) {
-            if (score[i] == 0) { i++; continue }
-            // Grow a cluster of hits that sit within 40 seconds of each other.
+            if (sc[i] == 0) { i++; continue }
             var last = i
-            var total = score[i]
-            var hasStrong = score[i] >= 3
+            var total = sc[i]
+            var hits = 1
+            var strongHit = sc[i] >= 3
             var j = i + 1
-            while (j < segs.size && segs[j].t0 - segs[last].t1 <= 40_000) {
-                if (score[j] > 0) { last = j; total += score[j]; if (score[j] >= 3) hasStrong = true }
+            while (j < segs.size && segs[j].t0 - segs[last].t1 <= 45_000) {
+                if (sc[j] > 0) { last = j; total += sc[j]; hits++; if (sc[j] >= 3) strongHit = true }
                 j++
             }
-            val start = (segs[i].t0 - 1_000).coerceAtLeast(0)
-            var end = segs[last].t1 + 1_000
-            segs.subList(last + 1, segs.size).firstOrNull { s ->
-                s.t0 - segs[last].t1 <= 20_000 && resume.any { it in s.text.lowercase() }
-            }?.let { end = it.t0 }
-            val len = end - start
-            if ((hasStrong && total >= 4 || total >= 5) && len in 10_000..240_000) {
-                val learnedHit = learned != null && (i..last).any { k -> LearnStore.shingles(segs[k].text).count { it in learned.ad } >= 2 }
-                ads += AdRange(start, end, if (learnedHit) "Learned from your edits" else if (hasStrong) "Sponsor read" else "Ad language")
+            if (strongHit && total >= 4 || total >= 4 && hits >= 2) {
+                var a = i
+                var b = last
+                // Start right after a "we'll be right back" line just before the cluster.
+                for (k in i - 1 downTo 0) {
+                    if (segs[i].t0 - segs[k].t1 > 25_000) break
+                    if (breakIn.any { it in lower(k) }) { a = k + 1; break }
+                }
+                // End right before a "we're back" line shortly after it.
+                for (k in last + 1 until segs.size) {
+                    if (segs[k].t0 - segs[last].t1 > 25_000) break
+                    if (resume.any { it in lower(k) }) { b = k - 1; break }
+                }
+                val learnedHit = learned != null && (a..b).any { k -> LearnStore.shingles(segs[k].text).count { it in learned.ad } >= 2 }
+                found += Triple(a, maxOf(a, b), if (learnedHit) "Learned from your edits" else if (strongHit) "Sponsor read" else "Ad language")
             }
             i = last + 1
         }
-        return ads
+        // Back-to-back ads become one cut. Cuts line up with whole transcript lines, so what's
+        // highlighted is exactly what gets skipped.
+        val merged = mutableListOf<Triple<Int, Int, String>>()
+        for (f in found) {
+            val p = merged.lastOrNull()
+            if (p != null && segs[f.first].t0 - segs[p.second].t1 <= 10_000) merged[merged.lastIndex] = Triple(p.first, f.second, p.third)
+            else merged += f
+        }
+        return merged.map { (a, b, why) -> AdRange(segs[a].t0, segs[b].t1, why) }
+            .filter { it.end - it.start in 8_000..300_000 }
     }
 }
 
@@ -445,7 +484,11 @@ object AdScan {
         step("Step 2 of 3: Opening audio")
         withContext(Dispatchers.Default) {
             AudioDecoder(e.localPath).use { dec ->
-                dec.seekTo(doneMs)
+                if (doneMs > 0) {
+                    // Drop any lines past the real restart point so nothing is doubled.
+                    doneMs = dec.seekTo(doneMs)
+                    segs.removeAll { it.t1 > doneMs }
+                }
                 val total = dec.durationMs.takeIf { it > 0 } ?: (e.durationSec * 1000)
                 fun pct() = if (total > 0) (doneMs * 100 / total).coerceIn(0, 99) else 0
                 while (!stopped()) {

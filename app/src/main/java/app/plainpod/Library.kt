@@ -141,6 +141,29 @@ class Library private constructor(val context: Context) {
         save()
     }
 
+    var detectorVersion: Int
+        get() = prefs.getInt("detectorVersion", 1)
+        set(v) { prefs.edit().putInt("detectorVersion", v).apply() }
+
+    /** After the ad rules change, recheck every saved transcript the user hasn't edited by hand. */
+    suspend fun recheckAllIfRulesChanged() {
+        if (detectorVersion >= AdDetector.VERSION) return
+        for (p in podcasts.toList()) {
+            val l = kotlinx.coroutines.withContext(Dispatchers.IO) { LearnStore.load(context, p.feedUrl) }
+            for (e in episodesOf(p.feedUrl).filter { it.adStatus == "done" }) {
+                val result = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    val t = AdStore.load(context, e.guid)
+                    if (t == null || !t.complete || t.edited) null
+                    else AdDetector.detect(t.segments, l).also { ads -> if (ads != t.ads) AdStore.save(context, e.guid, t.copy(ads = ads)) }
+                } ?: continue
+                forgetAds(e.guid)
+                update(e.guid, persist = false) { it.copy(adCount = result.size, adCutMs = result.sumOf { a -> a.end - a.start }) }
+            }
+        }
+        save()
+        detectorVersion = AdDetector.VERSION
+    }
+
     fun learnedCount(feed: String) = LearnStore.load(context, feed).let { it.ad.size to it.notAd.size }
 
     fun forgetLearned(feed: String) {

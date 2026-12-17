@@ -10,6 +10,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.mp3.Mp3Extractor
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import java.io.File
@@ -67,7 +70,10 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        // Index seeking makes MP3 seeks land exactly where asked, so ad skips match the transcript.
+        val extractors = DefaultExtractorsFactory().setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING)
         val player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(this, extractors))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -111,7 +117,7 @@ class PlaybackService : MediaSessionService() {
         val guid = p.currentMediaItem?.mediaId ?: return
         val lib = Library.get(this)
         val pos = p.currentPosition
-        val ad = lib.adsFor(guid).firstOrNull { pos >= it.start && pos < it.end - 1_500 } ?: return
+        val ad = lib.adsFor(guid).firstOrNull { pos >= it.start - 250 && pos < it.end - 1_500 } ?: return
         p.seekTo(ad.end)
         lib.lastSkip = Skip(guid, ad, System.currentTimeMillis())
     }

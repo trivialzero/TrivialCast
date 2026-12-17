@@ -144,6 +144,8 @@ private fun App(lib: Library, controller: MediaController?) {
         }
     }
 
+    LaunchedEffect(Unit) { lib.recheckAllIfRulesChanged() }
+
     // Refresh feeds once when the app opens.
     LaunchedEffect(Unit) { if (lib.podcasts.isNotEmpty()) refresh() }
 
