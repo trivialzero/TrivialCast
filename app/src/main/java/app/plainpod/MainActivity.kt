@@ -225,9 +225,10 @@ private fun App(lib: Library, controller: MediaController?) {
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             when (screen) {
-                Screen.Home -> Home(lib, progress, onShow = { stack.add(Screen.Show(it)) },
+                Screen.Home -> Home(lib, progress, onAdd = { stack.add(Screen.Search) }, onImport = { importer.launch(arrayOf("*/*")) },
+                    onShow = { stack.add(Screen.Show(it)) },
                     onEpisode = { stack.add(Screen.Details(it.guid)) }, onPlay = ::play)
-                Screen.Search -> SearchScreen(lib, onAdded = { stack.removeAt(stack.lastIndex); stack.add(Screen.Show(it)) })
+                Screen.Search -> SearchScreen(lib, onImport = { importer.launch(arrayOf("*/*")) }, onAdded = { stack.removeAt(stack.lastIndex); stack.add(Screen.Show(it)) })
                 is Screen.Show -> EpisodeList(lib, lib.episodesOf(screen.feedUrl), progress, showPodcast = false,
                     onOpen = { stack.add(Screen.Details(it.guid)) }, onPlay = ::play)
                 is Screen.Details -> lib.episodes[screen.guid]?.let { Details(lib, it, progress, ::play) }
@@ -238,7 +239,7 @@ private fun App(lib: Library, controller: MediaController?) {
 
 @Composable
 private fun Home(
-    lib: Library, progress: Map<String, Float>,
+    lib: Library, progress: Map<String, Float>, onAdd: () -> Unit, onImport: () -> Unit,
     onShow: (String) -> Unit, onEpisode: (Episode) -> Unit, onPlay: (Episode) -> Unit,
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -248,7 +249,16 @@ private fun Home(
                 Tab(tab == i, { tab = i }, text = { Text(t) })
             }
         }
-        if (lib.podcasts.isEmpty()) Empty("No shows yet. Tap + to search for one, or import a list.")
+        if (lib.podcasts.isEmpty()) Column(
+            Modifier.fillMaxSize().padding(32.dp),
+            verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text("No shows yet.", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(16.dp))
+            Button(onAdd) { Icon(Icons.Default.Search, null); Spacer(Modifier.width(8.dp)); Text("Find a show") }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onImport) { Icon(Icons.Default.FileOpen, null); Spacer(Modifier.width(8.dp)); Text("Import a list (OPML)") }
+        }
         else when (tab) {
             0 -> LazyColumn {
                 items(lib.podcasts.sortedBy { it.title.lowercase() }, key = { it.feedUrl }) { p ->
@@ -398,7 +408,7 @@ private fun Details(lib: Library, e: Episode, progress: Map<String, Float>, onPl
 }
 
 @Composable
-private fun SearchScreen(lib: Library, onAdded: (String) -> Unit) {
+private fun SearchScreen(lib: Library, onImport: () -> Unit, onAdded: (String) -> Unit) {
     var q by rememberSaveable { mutableStateOf("") }
     var results by remember { mutableStateOf<List<SearchResult>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
@@ -432,6 +442,9 @@ private fun SearchScreen(lib: Library, onAdded: (String) -> Unit) {
             keyboardActions = KeyboardActions(onSearch = { go() }),
             trailingIcon = { IconButton(::go) { Icon(Icons.Default.Search, "Search") } },
         )
+        if (results.isEmpty() && !busy) OutlinedButton(onImport, Modifier.padding(horizontal = 16.dp)) {
+            Icon(Icons.Default.FileOpen, null); Spacer(Modifier.width(8.dp)); Text("Import a list of shows (OPML file)")
+        }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (error.isNotEmpty()) Text(error, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
         LazyColumn {
