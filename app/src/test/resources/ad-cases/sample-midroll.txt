@@ -1,0 +1,14 @@
+# Synthetic mid-roll with a host lead-in and a resume line.
+#ad 24000-54000
+0|6000|Welcome back to the show, today we are talking about city gardens.
+6000|12000|My tomatoes did not survive the heat wave this summer at all.
+12000|18000|Honestly I think I watered them too much, which is the classic mistake.
+18000|24000|Okay, quick break and then we get into composting.
+24000|30000|Support for this podcast comes from Fernway seeds.
+30000|36000|Fernway ships heirloom seeds that actually sprout, I've tried them.
+36000|42000|Head to fernway.com slash garden for 15 percent off your first order.
+42000|48000|That's fernway.com slash garden. Terms apply.
+48000|54000|Fernway, grow something real.
+54000|60000|And we're back. So, composting. Where do you even start?
+60000|66000|Start small, a bucket under the sink is honestly enough.
+66000|72000|And keep meat and dairy out of it, that's the main rule.

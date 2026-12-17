@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -63,7 +64,8 @@ class PlaybackService : MediaSessionService() {
         override fun run() {
             skipAds()
             skipOutro()
-            savePosition(persist = ++ticks % 60 == 0)
+            // Position goes into the library every 5 s (not every tick, which would redraw lists) and to disk every 30 s.
+            if (++ticks % 10 == 0) savePosition(persist = ticks % 60 == 0)
             handler.postDelayed(this, 500)
         }
     }
@@ -108,7 +110,32 @@ class PlaybackService : MediaSessionService() {
                 }
             }
         })
-        session = MediaSession.Builder(this, player).build()
+        session = MediaSession.Builder(this, QueuePlayer(player)).build()
+    }
+
+    /** Makes Next and Previous work from headphones, car stereos, the lock screen and the notification:
+     *  Next plays the top of the queue (or jumps 30 s when the queue is empty), Previous jumps back 10 s. */
+    private inner class QueuePlayer(p: ExoPlayer) : ForwardingPlayer(p) {
+        private val extra = listOf(
+            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+            Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+        )
+
+        override fun getAvailableCommands(): Player.Commands =
+            super.getAvailableCommands().buildUpon().addAll(*extra.toIntArray()).build()
+
+        override fun isCommandAvailable(command: Int): Boolean =
+            command in extra || super.isCommandAvailable(command)
+
+        override fun seekToNext() = next()
+        override fun seekToNextMediaItem() = next()
+        override fun seekToPrevious() = seekBack()
+        override fun seekToPreviousMediaItem() = seekBack()
+
+        private fun next() {
+            savePosition(persist = true)
+            if (!playNext(this, Library.get(this@PlaybackService))) seekForward()
+        }
     }
 
     /** Jumps over detected ads; the app shows an Undo for the last jump. */

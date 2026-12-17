@@ -18,7 +18,7 @@ object Backup {
     private val dirs = listOf("transcripts", "learned")
 
     fun export(ctx: Context, lib: Library) {
-        lib.save()
+        lib.saveNow()
         val out = File(File(ctx.cacheDir, "exports").apply { mkdirs() },
             "trivialcast-backup-" + SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) + ".zip")
         ZipOutputStream(out.outputStream().buffered()).use { z ->

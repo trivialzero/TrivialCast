@@ -10,7 +10,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -68,47 +71,51 @@ class Library private constructor(val context: Context) {
     var lastSkip by mutableStateOf<Skip?>(null)
     private val allowedAds = mutableSetOf<Pair<String, Long>>() // ads the user chose to hear this session
     private val adCache = mutableMapOf<String, List<AdRange>>()
+    private val adLoading = mutableSetOf<String>()
 
     /** Ad ranges to skip for an episode, or empty. */
     fun adsFor(guid: String): List<AdRange> {
         if (!adSkip) return emptyList()
         val e = episodes[guid] ?: return emptyList()
         if (e.adStatus != "done" || e.adCount == 0) return emptyList()
-        return adCache.getOrPut(guid) { AdStore.load(context, guid)?.ads ?: emptyList() }
-            .filter { (guid to it.start) !in allowedAds }
+        val ads = adCache[guid]
+        if (ads == null) {
+            // Load in the background; the player checks again half a second later.
+            if (adLoading.add(guid)) bg.launch {
+                adCache[guid] = withContext(Dispatchers.IO) { AdStore.load(context, guid)?.ads ?: emptyList() }
+                adLoading.remove(guid)
+            }
+            return emptyList()
+        }
+        return ads.filter { (guid to it.start) !in allowedAds }
     }
 
     fun allowAd(guid: String, start: Long) { allowedAds += guid to start }
     fun forgetAds(guid: String) { adCache.remove(guid) }
 
     /** Hand edit: marks start..end as an ad (merging with neighbours) or as part of the show (cutting it out of any ad). */
+    /** Background work that touches files; results are applied back on the main thread. */
+    private val bg = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     fun editAds(guid: String, start: Long, end: Long, isAd: Boolean) {
-        val t = AdStore.load(context, guid) ?: return
-        val out = mutableListOf<AdRange>()
-        for (a in t.ads) {
-            if (a.end <= start || a.start >= end) { out += a; continue }
-            if (a.start < start) out += a.copy(end = start, reason = "Edited by you")
-            if (a.end > end) out += a.copy(start = end, reason = "Edited by you")
+        val e = episodes[guid] ?: return
+        bg.launch {
+            val ads = withContext(Dispatchers.IO) {
+                val t = AdStore.load(context, guid) ?: return@withContext null
+                val ads = AdEdits.apply(t.ads, start, end, isAd)
+                AdStore.save(context, guid, t.copy(ads = ads, edited = true))
+                Training.logEdit(context, e, t, start, end, isAd)
+                learnFrom(e.feedUrl, t, start, end, isAd, ads)
+                ads
+            } ?: return@launch
+            forgetAds(guid)
+            update(guid) { it.copy(adStatus = "done", adCount = ads.size, adCutMs = ads.sumOf { a -> a.end - a.start }) }
+            recheck(e.feedUrl, except = guid)
         }
-        if (isAd) out += AdRange(start, end, "Marked by you")
-        val merged = mutableListOf<AdRange>()
-        for (a in out.sortedBy { it.start }) {
-            val last = merged.lastOrNull()
-            if (last != null && a.start <= last.end + 500) {
-                merged[merged.lastIndex] = last.copy(end = maxOf(last.end, a.end), reason = "Edited by you")
-            } else merged += a
-        }
-        val ads = merged.filter { it.end - it.start >= 1_000 }
-        AdStore.save(context, guid, t.copy(ads = ads, edited = true))
-        forgetAds(guid)
-        update(guid) { it.copy(adStatus = "done", adCount = ads.size, adCutMs = ads.sumOf { a -> a.end - a.start }) }
-        episodes[guid]?.let { Training.logEdit(context, it, t, start, end, isAd) }
-        learn(guid, t, start, end, isAd, ads)
     }
 
-    /** Teaches the show's ad finder from an edit, then rechecks the show's other episodes. */
-    private fun learn(guid: String, t: Transcript, start: Long, end: Long, isAd: Boolean, adsNow: List<AdRange>) {
-        val feed = episodes[guid]?.feedUrl ?: return
+    /** Teaches the show's ad finder from an edit (file work only; runs off the main thread). */
+    private fun learnFrom(feed: String, t: Transcript, start: Long, end: Long, isAd: Boolean, adsNow: List<AdRange>) {
         val l = LearnStore.load(context, feed)
         val inside = t.segments.filter { it.t0 < end && it.t1 > start }
         val sh = inside.flatMap { LearnStore.shingles(it.text) }.toSet()
@@ -122,23 +129,27 @@ class Library private constructor(val context: Context) {
             l.notAd += sh; l.ad -= sh
         }
         LearnStore.save(context, feed, l)
-        recheckShow(feed, except = guid)
     }
 
     /** Re-runs ad finding (cheap: transcripts are saved) on a show's episodes the user hasn't edited. */
-    fun recheckShow(feed: String, except: String? = null) {
-        val l = LearnStore.load(context, feed)
-        for (e in episodesOf(feed)) {
-            if (e.guid == except || e.adStatus != "done") continue
-            val t = AdStore.load(context, e.guid) ?: continue
-            if (!t.complete || t.edited) continue
-            val ads = AdDetector.detect(t.segments, l)
-            if (ads == t.ads) continue
-            AdStore.save(context, e.guid, t.copy(ads = ads))
-            forgetAds(e.guid)
-            update(e.guid, persist = false) { it.copy(adCount = ads.size, adCutMs = ads.sumOf { a -> a.end - a.start }) }
+    fun recheckShow(feed: String, except: String? = null) { bg.launch { recheck(feed, except) } }
+
+    private suspend fun recheck(feed: String, except: String? = null) {
+        val todo = episodesOf(feed).filter { it.guid != except && it.adStatus == "done" }.map { it.guid }
+        val changed = withContext(Dispatchers.Default) {
+            val l = LearnStore.load(context, feed)
+            todo.mapNotNull { guid ->
+                val t = AdStore.load(context, guid) ?: return@mapNotNull null
+                if (!t.complete || t.edited) return@mapNotNull null
+                val ads = AdDetector.detect(t.segments, l)
+                if (ads == t.ads) null else { AdStore.save(context, guid, t.copy(ads = ads)); guid to ads }
+            }
         }
-        save()
+        for ((guid, ads) in changed) {
+            forgetAds(guid)
+            update(guid, persist = false) { it.copy(adCount = ads.size, adCutMs = ads.sumOf { a -> a.end - a.start }) }
+        }
+        if (changed.isNotEmpty()) save()
     }
 
     var detectorVersion: Int
@@ -148,19 +159,7 @@ class Library private constructor(val context: Context) {
     /** After the ad rules change, recheck every saved transcript the user hasn't edited by hand. */
     suspend fun recheckAllIfRulesChanged() {
         if (detectorVersion >= AdDetector.VERSION) return
-        for (p in podcasts.toList()) {
-            val l = kotlinx.coroutines.withContext(Dispatchers.IO) { LearnStore.load(context, p.feedUrl) }
-            for (e in episodesOf(p.feedUrl).filter { it.adStatus == "done" }) {
-                val result = kotlinx.coroutines.withContext(Dispatchers.Default) {
-                    val t = AdStore.load(context, e.guid)
-                    if (t == null || !t.complete || t.edited) null
-                    else AdDetector.detect(t.segments, l).also { ads -> if (ads != t.ads) AdStore.save(context, e.guid, t.copy(ads = ads)) }
-                } ?: continue
-                forgetAds(e.guid)
-                update(e.guid, persist = false) { it.copy(adCount = result.size, adCutMs = result.sumOf { a -> a.end - a.start }) }
-            }
-        }
-        save()
+        for (p in podcasts.toList()) recheck(p.feedUrl)
         detectorVersion = AdDetector.VERSION
     }
 
@@ -516,10 +515,33 @@ class Library private constructor(val context: Context) {
 
     // ---------- storage ----------
 
+    private val writer = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val savePending = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** Saves soon, in the background. Many changes in quick succession become one write. */
     fun save() {
+        if (!savePending.compareAndSet(false, true)) return
+        mainHandler.postDelayed({
+            savePending.set(false)
+            val snap = Snap(podcasts.toList(), episodes.values.toList(), queue.toList())
+            writer.execute { write(snap) }
+        }, 500)
+    }
+
+    /** Saves right now and waits for the write (before a backup, or when a worker finishes). */
+    fun saveNow() {
+        savePending.set(false)
+        val snap = Snap(podcasts.toList(), episodes.values.toList(), queue.toList())
+        writer.submit { write(snap) }.get()
+    }
+
+    private class Snap(val podcasts: List<Podcast>, val episodes: List<Episode>, val queue: List<String>)
+
+    private fun write(snap: Snap) {
         val root = JSONObject()
         root.put("podcasts", JSONArray().apply {
-            podcasts.forEach { p ->
+            snap.podcasts.forEach { p ->
                 put(JSONObject().put("feedUrl", p.feedUrl).put("title", p.title)
                     .put("author", p.author).put("imageUrl", p.imageUrl)
                     .put("skipIntroSec", p.skipIntroSec).put("skipOutroSec", p.skipOutroSec)
@@ -527,7 +549,7 @@ class Library private constructor(val context: Context) {
             }
         })
         root.put("episodes", JSONArray().apply {
-            episodes.values.forEach { e ->
+            snap.episodes.forEach { e ->
                 put(JSONObject().put("guid", e.guid).put("feedUrl", e.feedUrl).put("title", e.title)
                     .put("published", e.published).put("audioUrl", e.audioUrl)
                     .put("durationSec", e.durationSec).put("description", e.description)
@@ -536,7 +558,7 @@ class Library private constructor(val context: Context) {
                     .put("adStatus", e.adStatus).put("adCount", e.adCount).put("adCutMs", e.adCutMs))
             }
         })
-        root.put("queue", JSONArray().apply { queue.forEach { put(it) } })
+        root.put("queue", JSONArray().apply { snap.queue.forEach { put(it) } })
         val tmp = File(file.path + ".tmp")
         tmp.writeText(root.toString())
         tmp.renameTo(file)

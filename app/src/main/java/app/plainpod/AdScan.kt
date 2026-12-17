@@ -378,6 +378,28 @@ private fun fmtMs(ms: Long): String {
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s % 3600) / 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 }
 
+/** Hand edits to a list of ad cuts. Pure, so it's covered by unit tests. */
+object AdEdits {
+    /** Marks start..end as an ad (merging with neighbours) or as show (trimming or splitting cuts). */
+    fun apply(ads: List<AdRange>, start: Long, end: Long, isAd: Boolean): List<AdRange> {
+        val out = mutableListOf<AdRange>()
+        for (a in ads) {
+            if (a.end <= start || a.start >= end) { out += a; continue }
+            if (a.start < start) out += a.copy(end = start, reason = "Edited by you")
+            if (a.end > end) out += a.copy(start = end, reason = "Edited by you")
+        }
+        if (isAd) out += AdRange(start, end, "Marked by you")
+        val merged = mutableListOf<AdRange>()
+        for (a in out.sortedBy { it.start }) {
+            val last = merged.lastOrNull()
+            if (last != null && a.start <= last.end + 500) {
+                merged[merged.lastIndex] = last.copy(end = maxOf(last.end, a.end), reason = "Edited by you")
+            } else merged += a
+        }
+        return merged.filter { it.end - it.start >= 1_000 }
+    }
+}
+
 // ---------- saved transcripts ----------
 
 object AdStore {

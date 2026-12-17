@@ -128,7 +128,8 @@ private fun App(lib: Library, controller: MediaController?) {
     // Watch running downloads.
     LaunchedEffect(Unit) {
         while (true) {
-            progress = lib.pollDownloads()
+            val now = lib.pollDownloads()
+            if (now != progress) progress = now
             if (lib.adDetect) lib.modelStatus = AdScan.pollModel(lib.context, lib)
             delay(1000)
         }
@@ -234,7 +235,7 @@ private fun App(lib: Library, controller: MediaController?) {
                     onShow = { stack.add(Screen.Show(it)) },
                     onEpisode = { stack.add(Screen.Details(it.guid)) }, onPlay = ::play)
                 Screen.Search -> SearchScreen(lib, onImport = { importer.launch(arrayOf("*/*")) }, onAdded = { stack.removeAt(stack.lastIndex); stack.add(Screen.Show(it)) })
-                is Screen.Show -> EpisodeList(lib, lib.episodesOf(screen.feedUrl), progress, showPodcast = false,
+                is Screen.Show -> EpisodeList(lib, remember(screen.feedUrl) { derivedStateOf { lib.episodesOf(screen.feedUrl) } }.value, progress, showPodcast = false,
                     onOpen = { stack.add(Screen.Details(it.guid)) }, onPlay = ::play)
                 is Screen.Details -> lib.episodes[screen.guid]?.let {
                     Details(lib, it, progress, ::play) { e, ms -> startEpisode(controller ?: return@Details, lib, e, ms) }
@@ -365,6 +366,11 @@ private fun Home(
     onShow: (String) -> Unit, onEpisode: (Episode) -> Unit, onPlay: (Episode) -> Unit,
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    // Recomputed only when episodes change, not on every redraw.
+    val latest by remember { derivedStateOf { lib.latest() } }
+    val downloaded by remember { derivedStateOf { lib.downloaded() } }
+    val unplayedCounts by remember { derivedStateOf { lib.episodes.values.filter { !it.played }.groupingBy { it.feedUrl }.eachCount() } }
+    val subs by remember { derivedStateOf { lib.podcasts.sortedBy { it.title.lowercase() } } }
     Column {
         ScrollableTabRow(tab, edgePadding = 0.dp) {
             listOf("Queue", "Downloads", "Latest", "Subscriptions").forEachIndexed { i, t ->
@@ -383,8 +389,8 @@ private fun Home(
         }
         else when (tab) {
             3 -> LazyColumn {
-                items(lib.podcasts.sortedBy { it.title.lowercase() }, key = { it.feedUrl }) { p ->
-                    val unplayed = lib.episodes.values.count { it.feedUrl == p.feedUrl && !it.played }
+                items(subs, key = { it.feedUrl }) { p ->
+                    val unplayed = unplayedCounts[p.feedUrl] ?: 0
                     Row(
                         Modifier.fillMaxWidth().clickable { onShow(p.feedUrl) }.padding(16.dp, 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -398,10 +404,10 @@ private fun Home(
                     }
                 }
             }
-            2 -> EpisodeList(lib, lib.latest(), progress, showPodcast = true, onOpen = onEpisode, onPlay = onPlay)
+            2 -> EpisodeList(lib, latest, progress, showPodcast = true, onOpen = onEpisode, onPlay = onPlay)
             0 -> QueueList(lib, onOpen = onEpisode, onPlay = onPlay)
             1 -> {
-                val d = lib.downloaded()
+                val d = downloaded
                 if (d.isEmpty()) Empty("Nothing downloaded yet. New episodes download automatically; change that in Settings.")
                 else EpisodeList(lib, d, progress, showPodcast = true, onOpen = onEpisode, onPlay = onPlay)
             }
