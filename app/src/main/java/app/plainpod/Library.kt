@@ -1,0 +1,376 @@
+package app.plainpod
+
+import android.app.DownloadManager
+import android.content.Context
+import android.net.Uri
+import android.os.Environment
+import android.util.Xml
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import org.xmlpull.v1.XmlPullParser
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Locale
+
+data class Podcast(
+    val feedUrl: String,
+    val title: String,
+    val author: String,
+    val imageUrl: String,
+    val skipIntroSec: Int = 0,
+    val skipOutroSec: Int = 0,
+)
+
+data class Episode(
+    val guid: String,
+    val feedUrl: String,
+    val title: String,
+    val published: Long,
+    val audioUrl: String,
+    val durationSec: Long,
+    val description: String,
+    val positionMs: Long = 0,
+    val played: Boolean = false,
+    val downloadId: Long = -1,
+    val localPath: String = "",
+)
+
+data class SearchResult(val title: String, val author: String, val feedUrl: String, val imageUrl: String)
+
+/** Everything the app knows, kept in one JSON file. */
+class Library private constructor(val context: Context) {
+    val podcasts = mutableStateListOf<Podcast>()
+    val episodes = mutableStateMapOf<String, Episode>() // keyed by guid
+    private val file = File(context.filesDir, "library.json")
+
+    init { load() }
+
+    fun episodesOf(feedUrl: String) =
+        episodes.values.filter { it.feedUrl == feedUrl }.sortedByDescending { it.published }
+
+    fun latest(limit: Int = 100) = episodes.values.sortedByDescending { it.published }.take(limit)
+
+    fun downloaded() = episodes.values.filter { it.localPath.isNotEmpty() }.sortedByDescending { it.published }
+
+    fun podcast(feedUrl: String) = podcasts.firstOrNull { it.feedUrl == feedUrl }
+
+    fun update(guid: String, persist: Boolean = true, change: (Episode) -> Episode) {
+        val e = episodes[guid] ?: return
+        episodes[guid] = change(e)
+        if (persist) save()
+    }
+
+    // ---------- feeds ----------
+
+    suspend fun subscribe(feedUrl: String): Podcast {
+        val (p, eps) = fetchFeed(feedUrl)
+        if (podcasts.none { it.feedUrl == p.feedUrl }) podcasts.add(p)
+        merge(eps)
+        save()
+        return p
+    }
+
+    fun setSkips(feedUrl: String, intro: Int, outro: Int) {
+        val i = podcasts.indexOfFirst { it.feedUrl == feedUrl }
+        if (i < 0) return
+        podcasts[i] = podcasts[i].copy(skipIntroSec = intro.coerceAtLeast(0), skipOutroSec = outro.coerceAtLeast(0))
+        save()
+    }
+
+    fun unsubscribe(feedUrl: String) {
+        episodesOf(feedUrl).forEach { deleteDownload(it.guid, save = false); episodes.remove(it.guid) }
+        podcasts.removeAll { it.feedUrl == feedUrl }
+        save()
+    }
+
+    /** Refresh every feed. Returns the number of feeds that failed. */
+    suspend fun refreshAll(): Int {
+        var failed = 0
+        for (p in podcasts.toList()) {
+            try {
+                val (fresh, eps) = fetchFeed(p.feedUrl)
+                val i = podcasts.indexOfFirst { it.feedUrl == p.feedUrl }
+                if (i >= 0) podcasts[i] = fresh.copy(
+                    feedUrl = p.feedUrl, skipIntroSec = podcasts[i].skipIntroSec, skipOutroSec = podcasts[i].skipOutroSec,
+                )
+                merge(eps.map { it.copy(feedUrl = p.feedUrl) })
+            } catch (e: Exception) {
+                failed++
+            }
+        }
+        save()
+        return failed
+    }
+
+    private fun merge(fresh: List<Episode>) {
+        for (e in fresh) {
+            val old = episodes[e.guid]
+            episodes[e.guid] = if (old == null) e else e.copy(
+                positionMs = old.positionMs, played = old.played,
+                downloadId = old.downloadId, localPath = old.localPath,
+            )
+        }
+    }
+
+    private suspend fun fetchFeed(feedUrl: String): Pair<Podcast, List<Episode>> = withContext(Dispatchers.IO) {
+        val conn = open(feedUrl)
+        conn.inputStream.use { input ->
+            val parser = Xml.newPullParser()
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+            parser.setInput(input, null)
+            parseFeed(parser, feedUrl)
+        }
+    }
+
+    private fun parseFeed(x: XmlPullParser, feedUrl: String): Pair<Podcast, List<Episode>> {
+        var title = ""; var author = ""; var image = ""
+        val eps = mutableListOf<Episode>()
+        var inItem = false; var inImage = false
+        var it = mutableMapOf<String, String>()
+        var ev = x.eventType
+        while (ev != XmlPullParser.END_DOCUMENT) {
+            when (ev) {
+                XmlPullParser.START_TAG -> when (x.name) {
+                    "item" -> { inItem = true; it = mutableMapOf() }
+                    "image" -> if (!inItem) inImage = true
+                    "itunes:image" -> {
+                        val href = x.getAttributeValue(null, "href") ?: ""
+                        if (inItem) it["image"] = href else if (href.isNotEmpty()) image = href
+                    }
+                    "enclosure" -> if (inItem) {
+                        it["url"] = x.getAttributeValue(null, "url") ?: ""
+                    }
+                    "title", "guid", "pubDate", "itunes:duration", "description",
+                    "itunes:summary", "itunes:author", "url" -> {
+                        val name = x.name
+                        val text = readText(x)
+                        if (inItem) {
+                            if (name !in it || it[name].isNullOrEmpty()) it[name] = text
+                        } else when (name) {
+                            "title" -> if (!inImage && title.isEmpty()) title = text
+                            "itunes:author" -> author = text
+                            "url" -> if (inImage && image.isEmpty()) image = text
+                        }
+                    }
+                }
+                XmlPullParser.END_TAG -> when (x.name) {
+                    "image" -> inImage = false
+                    "item" -> {
+                        inItem = false
+                        val url = it["url"].orEmpty()
+                        if (url.isNotEmpty()) eps.add(
+                            Episode(
+                                guid = it["guid"]?.takeIf { g -> g.isNotBlank() } ?: url,
+                                feedUrl = feedUrl,
+                                title = it["title"].orEmpty().ifEmpty { "Untitled" },
+                                published = parseDate(it["pubDate"].orEmpty()),
+                                audioUrl = url,
+                                durationSec = parseDuration(it["itunes:duration"].orEmpty()),
+                                description = stripHtml(it["description"]?.takeIf { d -> d.isNotBlank() }
+                                    ?: it["itunes:summary"].orEmpty()).take(3000),
+                            )
+                        )
+                    }
+                }
+            }
+            ev = x.next()
+        }
+        return Podcast(feedUrl, title.ifEmpty { feedUrl }, author, image) to eps
+    }
+
+    private fun readText(x: XmlPullParser): String {
+        val sb = StringBuilder()
+        var depth = 1
+        while (depth > 0) {
+            when (x.next()) {
+                XmlPullParser.TEXT, XmlPullParser.CDSECT -> sb.append(x.text)
+                XmlPullParser.START_TAG -> depth++
+                XmlPullParser.END_TAG -> depth--
+                XmlPullParser.END_DOCUMENT -> return sb.toString().trim()
+            }
+        }
+        return sb.toString().trim()
+    }
+
+    // ---------- search (Apple's public podcast directory) ----------
+
+    suspend fun search(term: String): List<SearchResult> = withContext(Dispatchers.IO) {
+        val q = URLEncoder.encode(term, "UTF-8")
+        val body = open("https://itunes.apple.com/search?media=podcast&limit=30&term=$q")
+            .inputStream.bufferedReader().use { r -> r.readText() }
+        val arr = JSONObject(body).optJSONArray("results") ?: JSONArray()
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.getJSONObject(i)
+            val feed = o.optString("feedUrl")
+            if (feed.isEmpty()) null else SearchResult(
+                o.optString("collectionName"), o.optString("artistName"), feed, o.optString("artworkUrl600"),
+            )
+        }
+    }
+
+    // ---------- downloads ----------
+
+    private val dm get() = context.getSystemService(DownloadManager::class.java)
+
+    fun download(guid: String) {
+        val e = episodes[guid] ?: return
+        if (e.downloadId >= 0 || e.localPath.isNotEmpty()) return
+        val name = "ep_" + Integer.toHexString(guid.hashCode()) + ".mp3"
+        val req = DownloadManager.Request(Uri.parse(e.audioUrl))
+            .setTitle(e.title)
+            .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_PODCASTS, name)
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
+        val id = dm.enqueue(req)
+        update(guid) { it.copy(downloadId = id) }
+    }
+
+    /** Progress 0..1 of running downloads, keyed by guid. Also finalises finished ones. */
+    fun pollDownloads(): Map<String, Float> {
+        val pending = episodes.values.filter { it.downloadId >= 0 }
+        if (pending.isEmpty()) return emptyMap()
+        val progress = mutableMapOf<String, Float>()
+        for (e in pending) {
+            dm.query(DownloadManager.Query().setFilterById(e.downloadId)).use { c ->
+                if (!c.moveToFirst()) { update(e.guid) { it.copy(downloadId = -1) }; return@use }
+                val status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                when (status) {
+                    DownloadManager.STATUS_SUCCESSFUL -> {
+                        val uri = c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI))
+                        val path = Uri.parse(uri).path.orEmpty()
+                        update(e.guid) { it.copy(downloadId = -1, localPath = path) }
+                    }
+                    DownloadManager.STATUS_FAILED -> {
+                        dm.remove(e.downloadId)
+                        update(e.guid) { it.copy(downloadId = -1) }
+                    }
+                    else -> {
+                        val done = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                        val total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                        progress[e.guid] = if (total > 0) done.toFloat() / total else 0f
+                    }
+                }
+            }
+        }
+        return progress
+    }
+
+    fun deleteDownload(guid: String, save: Boolean = true) {
+        val e = episodes[guid] ?: return
+        if (e.downloadId >= 0) dm.remove(e.downloadId)
+        if (e.localPath.isNotEmpty()) File(e.localPath).delete()
+        episodes[guid] = e.copy(downloadId = -1, localPath = "")
+        if (save) save()
+    }
+
+    // ---------- storage ----------
+
+    fun save() {
+        val root = JSONObject()
+        root.put("podcasts", JSONArray().apply {
+            podcasts.forEach { p ->
+                put(JSONObject().put("feedUrl", p.feedUrl).put("title", p.title)
+                    .put("author", p.author).put("imageUrl", p.imageUrl)
+                    .put("skipIntroSec", p.skipIntroSec).put("skipOutroSec", p.skipOutroSec))
+            }
+        })
+        root.put("episodes", JSONArray().apply {
+            episodes.values.forEach { e ->
+                put(JSONObject().put("guid", e.guid).put("feedUrl", e.feedUrl).put("title", e.title)
+                    .put("published", e.published).put("audioUrl", e.audioUrl)
+                    .put("durationSec", e.durationSec).put("description", e.description)
+                    .put("positionMs", e.positionMs).put("played", e.played)
+                    .put("downloadId", e.downloadId).put("localPath", e.localPath))
+            }
+        })
+        val tmp = File(file.path + ".tmp")
+        tmp.writeText(root.toString())
+        tmp.renameTo(file)
+    }
+
+    private fun load() {
+        if (!file.exists()) return
+        try {
+            val root = JSONObject(file.readText())
+            val ps = root.getJSONArray("podcasts")
+            for (i in 0 until ps.length()) {
+                val o = ps.getJSONObject(i)
+                podcasts.add(
+                    Podcast(
+                        o.getString("feedUrl"), o.optString("title"), o.optString("author"), o.optString("imageUrl"),
+                        o.optInt("skipIntroSec"), o.optInt("skipOutroSec"),
+                    )
+                )
+            }
+            val es = root.getJSONArray("episodes")
+            for (i in 0 until es.length()) {
+                val o = es.getJSONObject(i)
+                val e = Episode(
+                    o.getString("guid"), o.getString("feedUrl"), o.optString("title"), o.optLong("published"),
+                    o.optString("audioUrl"), o.optLong("durationSec"), o.optString("description"),
+                    o.optLong("positionMs"), o.optBoolean("played"), o.optLong("downloadId", -1), o.optString("localPath"),
+                )
+                episodes[e.guid] = e
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    companion object {
+        @Volatile private var instance: Library? = null
+
+        fun get(context: Context): Library =
+            instance ?: synchronized(this) {
+                instance ?: Library(context.applicationContext).also { instance = it }
+            }
+
+        fun open(url: String): HttpURLConnection {
+            var u = URL(url)
+            repeat(5) {
+                val c = u.openConnection() as HttpURLConnection
+                c.connectTimeout = 15000
+                c.readTimeout = 30000
+                c.setRequestProperty("User-Agent", "TrivialCast/1.0")
+                c.instanceFollowRedirects = true
+                val code = c.responseCode
+                if (code in 300..399) {
+                    // Java won't follow http<->https redirects on its own.
+                    val loc = c.getHeaderField("Location") ?: throw Exception("Bad redirect")
+                    u = URL(u, loc); c.disconnect()
+                } else if (code >= 400) {
+                    throw Exception("HTTP $code")
+                } else return c
+            }
+            throw Exception("Too many redirects")
+        }
+
+        private val dateFormats = listOf(
+            "EEE, dd MMM yyyy HH:mm:ss Z", "EEE, dd MMM yyyy HH:mm:ss zzz", "EEE, d MMM yyyy HH:mm:ss Z",
+            "dd MMM yyyy HH:mm:ss Z", "EEE, dd MMM yyyy HH:mm Z", "yyyy-MM-dd'T'HH:mm:ssXXX",
+        )
+
+        fun parseDate(s: String): Long {
+            for (f in dateFormats) {
+                try {
+                    return SimpleDateFormat(f, Locale.US).parse(s.trim())?.time ?: continue
+                } catch (_: Exception) {
+                }
+            }
+            return 0
+        }
+
+        fun parseDuration(s: String): Long {
+            val parts = s.trim().split(":").map { it.trim().toDoubleOrNull() ?: return 0 }
+            return parts.fold(0.0) { acc, v -> acc * 60 + v }.toLong()
+        }
+
+        fun stripHtml(s: String): String =
+            android.text.Html.fromHtml(s, android.text.Html.FROM_HTML_MODE_COMPACT).toString().trim()
+    }
+}
