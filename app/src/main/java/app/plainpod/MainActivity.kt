@@ -16,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -217,7 +218,9 @@ private fun App(lib: Library, controller: MediaController?) {
                 Screen.Search -> SearchScreen(lib, onImport = { importer.launch(arrayOf("*/*")) }, onAdded = { stack.removeAt(stack.lastIndex); stack.add(Screen.Show(it)) })
                 is Screen.Show -> EpisodeList(lib, lib.episodesOf(screen.feedUrl), progress, showPodcast = false,
                     onOpen = { stack.add(Screen.Details(it.guid)) }, onPlay = ::play)
-                is Screen.Details -> lib.episodes[screen.guid]?.let { Details(lib, it, progress, ::play) }
+                is Screen.Details -> lib.episodes[screen.guid]?.let {
+                    Details(lib, it, progress, ::play) { e, ms -> startEpisode(controller ?: return@Details, lib, e, ms) }
+                }
             }
         }
     }
@@ -331,6 +334,8 @@ private fun EpisodeList(
                     val st = progress[e.guid]
                     Text(st?.label ?: meta(e), style = MaterialTheme.typography.bodySmall,
                         color = if (st != null) MaterialTheme.colorScheme.secondary else Color.Unspecified)
+                    val ad = adLabel(lib, e)
+                    if (ad.isNotEmpty()) Text(ad, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
                 }
                 QueueButton(lib, e)
                 DownloadButton(lib, e, progress[e.guid])
@@ -379,11 +384,16 @@ private fun SettingsDialog(lib: Library, onDismiss: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var auto by remember { mutableStateOf(lib.autoDownload) }
     var wifi by remember { mutableStateOf(lib.wifiOnly) }
+    var ads by remember { mutableStateOf(lib.adDetect) }
+    var skipAds by remember { mutableStateOf(lib.adSkip) }
+    var charging by remember { mutableStateOf(lib.chargingOnly) }
+    var modelStatus by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) { while (true) { modelStatus = AdScan.pollModel(ctx, lib); delay(1000) } }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Settings") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Download new episodes automatically", Modifier.weight(1f))
                     Switch(auto, { auto = it })
@@ -395,12 +405,35 @@ private fun SettingsDialog(lib: Library, onDismiss: () -> Unit) {
                     Text("Only on Wi-Fi", Modifier.weight(1f))
                     Switch(wifi, { wifi = it }, enabled = auto)
                 }
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Find ads in downloads", Modifier.weight(1f))
+                    Switch(ads, { ads = it })
+                }
+                Text("Transcribes downloaded episodes on your phone to find sponsor reads. Needs a one-time 57 MB download. English shows only.",
+                    style = MaterialTheme.typography.bodySmall)
+                if (modelStatus.isNotEmpty()) Text(modelStatus, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.secondary)
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Only while charging", Modifier.weight(1f))
+                    Switch(charging, { charging = it }, enabled = ads)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Skip found ads while playing", Modifier.weight(1f))
+                    Switch(skipAds, { skipAds = it }, enabled = ads)
+                }
             }
         },
         confirmButton = {
             TextButton({
                 lib.autoDownload = auto; lib.wifiOnly = wifi
                 RefreshWorker.schedule(ctx, auto)
+                lib.adSkip = skipAds; lib.chargingOnly = charging
+                if (ads != lib.adDetect) {
+                    lib.adDetect = ads
+                    if (ads) { AdScan.ensureModel(ctx, lib); AdScan.queueAll(ctx, lib) }
+                } else if (ads) AdScan.schedule(ctx, lib)
                 onDismiss()
             }) { Text("Save") }
         },
@@ -439,7 +472,15 @@ private fun fmt(ms: Long): String {
 }
 
 @Composable
-private fun Details(lib: Library, e: Episode, progress: Map<String, DownloadState>, onPlay: (Episode) -> Unit) {
+private fun Details(
+    lib: Library, e: Episode, progress: Map<String, DownloadState>,
+    onPlay: (Episode) -> Unit, onPlayAt: (Episode, Long) -> Unit,
+) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var transcript by remember(e.guid) { mutableStateOf<Transcript?>(null) }
+    LaunchedEffect(e.guid, e.adStatus, e.adCount, lib.adProgress[e.guid]) {
+        transcript = withContext(Dispatchers.IO) { AdStore.load(ctx, e.guid) }
+    }
     val p = lib.podcast(e.feedUrl)
     LazyColumn(Modifier.fillMaxSize().padding(16.dp)) {
         item {
@@ -464,7 +505,65 @@ private fun Details(lib: Library, e: Episode, progress: Map<String, DownloadStat
             }
             Spacer(Modifier.height(12.dp))
             Text(e.description, style = MaterialTheme.typography.bodyMedium)
+            if (e.localPath.isNotEmpty() && lib.adDetect) {
+                Spacer(Modifier.height(20.dp))
+                Text("Transcript and ads", style = MaterialTheme.typography.titleMedium)
+                val label = adLabel(lib, e)
+                if (label.isNotEmpty()) Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                if (e.adStatus != "done" && e.adStatus != "scanning") {
+                    OutlinedButton({ AdScan.queue(ctx, lib, e.guid); AdScan.schedule(ctx, lib, now = true) }) {
+                        Text("Find ads now")
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
         }
+        val t = transcript
+        if (t != null && e.localPath.isNotEmpty()) {
+            val ads = t.ads
+            items(t.segments.size) { i ->
+                val seg = t.segments[i]
+                val ad = ads.firstOrNull { seg.t0 < it.end && seg.t1 > it.start }
+                val firstOfAd = ad != null && (i == 0 || t.segments[i - 1].let { p -> !(p.t0 < ad.end && p.t1 > ad.start) })
+                if (firstOfAd && ad != null) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 8.dp)
+                            .background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.25f), RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Ad cut · ${fmt(ad.start)}–${fmt(ad.end)} · ${ad.reason}", Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        TextButton({ lib.notAnAd(e.guid, ad) }) { Text("Not an ad") }
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth()
+                        .then(if (ad != null) Modifier.background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.12f)) else Modifier)
+                        .clickable { onPlayAt(e, seg.t0) }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(fmt(seg.t0), Modifier.width(56.dp), style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary)
+                    Text(seg.text, style = MaterialTheme.typography.bodyMedium,
+                        color = if (ad != null) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f) else Color.Unspecified)
+                }
+            }
+            if (!t.complete) item {
+                Text("Transcribing… ${fmt(t.doneMs)} done so far", Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+private fun adLabel(lib: Library, e: Episode): String {
+    if (e.localPath.isEmpty() || !lib.adDetect) return ""
+    return when (e.adStatus) {
+        "queued" -> if (lib.chargingOnly) "Ads: will check while charging" else "Ads: waiting to check"
+        "scanning" -> "Finding ads " + (lib.adProgress[e.guid]?.let { "${(it * 100).toInt()}%" } ?: "")
+        "done" -> if (e.adCount == 0) "No ads found" else "${e.adCount} ad${if (e.adCount > 1) "s" else ""} cut · ${fmt(e.adCutMs)}"
+        "failed" -> "Couldn't check this one for ads"
+        else -> ""
     }
 }
 
@@ -546,9 +645,19 @@ private fun PlayerBar(lib: Library, c: MediaController?) {
     val dur = c.duration.takeIf { it > 0 } ?: ((e?.durationSec ?: 0) * 1000)
     var dragging by remember { mutableStateOf<Float?>(null) }
     val speeds = listOf(1f, 1.25f, 1.5f, 1.75f, 2f)
+    val skip = lib.lastSkip?.takeIf { it.guid == item.mediaId && System.currentTimeMillis() - it.at < 10_000 }
 
     Surface(tonalElevation = 6.dp) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp)) {
+            if (skip != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Skipped ad (${fmt(skip.ad.end - skip.ad.start)})", Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+                TextButton({
+                    lib.allowAd(skip.guid, skip.ad.start)
+                    lib.lastSkip = null
+                    c.seekTo(skip.ad.start)
+                }) { Text("Undo") }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Art(e?.let { lib.podcast(it.feedUrl)?.imageUrl }.orEmpty(), 40)
                 Text(

@@ -15,7 +15,7 @@ import androidx.media3.session.MediaSessionService
 import java.io.File
 
 /** Starts an episode where you left off (after the show's intro skip) and takes it out of the queue. */
-fun startEpisode(player: Player, lib: Library, e: Episode) {
+fun startEpisode(player: Player, lib: Library, e: Episode, at: Long? = null) {
     val p = lib.podcast(e.feedUrl)
     val uri = if (e.localPath.isNotEmpty() && File(e.localPath).exists()) Uri.fromFile(File(e.localPath)) else Uri.parse(e.audioUrl)
     val item = MediaItem.Builder()
@@ -29,7 +29,7 @@ fun startEpisode(player: Player, lib: Library, e: Episode) {
                 .build()
         ).build()
     val intro = (p?.skipIntroSec ?: 0) * 1000L
-    val start = maxOf(if (e.played) 0L else e.positionMs, intro)
+    val start = at ?: maxOf(if (e.played) 0L else e.positionMs, intro)
     if (e.played) lib.update(e.guid) { it.copy(played = false) }
     lib.dequeue(e.guid)
     player.setMediaItem(item, start)
@@ -57,9 +57,10 @@ class PlaybackService : MediaSessionService() {
 
     private val saver = object : Runnable {
         override fun run() {
+            skipAds()
             skipOutro()
-            savePosition(persist = ++ticks % 30 == 0)
-            handler.postDelayed(this, 1_000)
+            savePosition(persist = ++ticks % 60 == 0)
+            handler.postDelayed(this, 500)
         }
     }
 
@@ -80,7 +81,7 @@ class PlaybackService : MediaSessionService() {
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 handler.removeCallbacks(saver)
-                if (isPlaying) handler.postDelayed(saver, 1_000) else savePosition(persist = true)
+                if (isPlaying) handler.postDelayed(saver, 500) else savePosition(persist = true)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -93,6 +94,17 @@ class PlaybackService : MediaSessionService() {
             }
         })
         session = MediaSession.Builder(this, player).build()
+    }
+
+    /** Jumps over detected ads; the app shows an Undo for the last jump. */
+    private fun skipAds() {
+        val p = session?.player ?: return
+        val guid = p.currentMediaItem?.mediaId ?: return
+        val lib = Library.get(this)
+        val pos = p.currentPosition
+        val ad = lib.adsFor(guid).firstOrNull { pos >= it.start && pos < it.end - 1_500 } ?: return
+        p.seekTo(ad.end)
+        lib.lastSkip = Skip(guid, ad, System.currentTimeMillis())
     }
 
     /** Ends the episode early when the show is set to skip its outro. */

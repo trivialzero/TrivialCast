@@ -12,6 +12,8 @@ jobs:
       # This repository uses SHA-256 object IDs, which actions/checkout can't fetch, so clone directly.
       - name: Checkout
         run: git clone --depth 1 "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" .
+      - name: Get whisper.cpp (speech-to-text for ad finding)
+        run: git clone --depth 1 --branch v1.7.2 https://github.com/ggml-org/whisper.cpp app/src/main/cpp/whisper.cpp
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

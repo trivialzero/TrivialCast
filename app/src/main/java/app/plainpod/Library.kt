@@ -6,7 +6,10 @@ import android.net.Uri
 import android.os.Environment
 import android.util.Xml
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -40,7 +43,13 @@ data class Episode(
     val played: Boolean = false,
     val downloadId: Long = -1,
     val localPath: String = "",
+    val adStatus: String = "", // "", queued, scanning, done, failed
+    val adCount: Int = 0,
+    val adCutMs: Long = 0,
 )
+
+/** The ad the player last jumped over, so the user can undo it. */
+data class Skip(val guid: String, val ad: AdRange, val at: Long)
 
 data class DownloadState(val fraction: Float, val label: String)
 
@@ -51,6 +60,31 @@ class Library private constructor(val context: Context) {
     val podcasts = mutableStateListOf<Podcast>()
     val episodes = mutableStateMapOf<String, Episode>() // keyed by guid
     val queue = mutableStateListOf<String>() // guids, in play order
+    val adProgress = mutableStateMapOf<String, Float>()
+    var lastSkip by mutableStateOf<Skip?>(null)
+    private val allowedAds = mutableSetOf<Pair<String, Long>>() // ads the user chose to hear this session
+    private val adCache = mutableMapOf<String, List<AdRange>>()
+
+    /** Ad ranges to skip for an episode, or empty. */
+    fun adsFor(guid: String): List<AdRange> {
+        if (!adSkip) return emptyList()
+        val e = episodes[guid] ?: return emptyList()
+        if (e.adStatus != "done" || e.adCount == 0) return emptyList()
+        return adCache.getOrPut(guid) { AdStore.load(context, guid)?.ads ?: emptyList() }
+            .filter { (guid to it.start) !in allowedAds }
+    }
+
+    fun allowAd(guid: String, start: Long) { allowedAds += guid to start }
+    fun forgetAds(guid: String) { adCache.remove(guid) }
+
+    /** The user says a detected ad is really part of the show: stop skipping it for good. */
+    fun notAnAd(guid: String, ad: AdRange) {
+        val t = AdStore.load(context, guid) ?: return
+        val ads = t.ads.filter { it != ad }
+        AdStore.save(context, guid, t.copy(ads = ads))
+        forgetAds(guid)
+        update(guid) { it.copy(adCount = ads.size, adCutMs = ads.sumOf { a -> a.end - a.start }) }
+    }
     private val file = File(context.filesDir, "library.json")
 
     init { load() }
@@ -73,6 +107,21 @@ class Library private constructor(val context: Context) {
     var wifiOnly: Boolean
         get() = prefs.getBoolean("wifiOnly", true)
         set(v) { prefs.edit().putBoolean("wifiOnly", v).apply() }
+    var adDetect: Boolean
+        get() = prefs.getBoolean("adDetect", false)
+        set(v) { prefs.edit().putBoolean("adDetect", v).apply() }
+    var adSkip: Boolean
+        get() = prefs.getBoolean("adSkip", true)
+        set(v) { prefs.edit().putBoolean("adSkip", v).apply() }
+    var chargingOnly: Boolean
+        get() = prefs.getBoolean("chargingOnly", true)
+        set(v) { prefs.edit().putBoolean("chargingOnly", v).apply() }
+    var modelReady: Boolean
+        get() = prefs.getBoolean("modelReady", false)
+        set(v) { prefs.edit().putBoolean("modelReady", v).apply() }
+    var modelDownloadId: Long
+        get() = prefs.getLong("modelDownloadId", -1)
+        set(v) { prefs.edit().putLong("modelDownloadId", v).apply() }
 
     // ---------- play queue ----------
 
@@ -151,6 +200,7 @@ class Library private constructor(val context: Context) {
             episodes[e.guid] = if (old == null) e else e.copy(
                 positionMs = old.positionMs, played = old.played,
                 downloadId = old.downloadId, localPath = old.localPath,
+                adStatus = old.adStatus, adCount = old.adCount, adCutMs = old.adCutMs,
             )
         }
         return added
@@ -287,7 +337,7 @@ class Library private constructor(val context: Context) {
                         val uri = c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI))
                         val path = Uri.parse(uri).path.orEmpty()
                         update(e.guid) { it.copy(downloadId = -1, localPath = path) }
-                        onDownloaded?.invoke(e.guid)
+                        if (adDetect) AdScan.queue(context, this, e.guid)
                     }
                     DownloadManager.STATUS_FAILED -> {
                         dm.remove(e.downloadId)
@@ -313,9 +363,6 @@ class Library private constructor(val context: Context) {
         return states
     }
 
-    /** Called when a download finishes (used to queue ad detection). */
-    var onDownloaded: ((String) -> Unit)? = null
-
     private fun sizeText(done: Long, total: Long): String {
         fun mb(b: Long) = "%.1f".format(b / 1_048_576.0)
         return if (total > 0) " · ${mb(done)} of ${mb(total)} MB" else if (done > 0) " · ${mb(done)} MB" else ""
@@ -325,7 +372,10 @@ class Library private constructor(val context: Context) {
         val e = episodes[guid] ?: return
         if (e.downloadId >= 0) dm.remove(e.downloadId)
         if (e.localPath.isNotEmpty()) File(e.localPath).delete()
-        episodes[guid] = e.copy(downloadId = -1, localPath = "")
+        AdStore.delete(context, guid)
+        forgetAds(guid)
+        adProgress.remove(guid)
+        episodes[guid] = e.copy(downloadId = -1, localPath = "", adStatus = "", adCount = 0, adCutMs = 0)
         if (save) save()
     }
 
@@ -346,7 +396,8 @@ class Library private constructor(val context: Context) {
                     .put("published", e.published).put("audioUrl", e.audioUrl)
                     .put("durationSec", e.durationSec).put("description", e.description)
                     .put("positionMs", e.positionMs).put("played", e.played)
-                    .put("downloadId", e.downloadId).put("localPath", e.localPath))
+                    .put("downloadId", e.downloadId).put("localPath", e.localPath)
+                    .put("adStatus", e.adStatus).put("adCount", e.adCount).put("adCutMs", e.adCutMs))
             }
         })
         root.put("queue", JSONArray().apply { queue.forEach { put(it) } })
@@ -376,6 +427,7 @@ class Library private constructor(val context: Context) {
                     o.getString("guid"), o.getString("feedUrl"), o.optString("title"), o.optLong("published"),
                     o.optString("audioUrl"), o.optLong("durationSec"), o.optString("description"),
                     o.optLong("positionMs"), o.optBoolean("played"), o.optLong("downloadId", -1), o.optString("localPath"),
+                    o.optString("adStatus").let { if (it == "scanning") "queued" else it }, o.optInt("adCount"), o.optLong("adCutMs"),
                 )
                 episodes[e.guid] = e
             }
