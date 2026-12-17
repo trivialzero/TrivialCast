@@ -172,6 +172,9 @@ class Library private constructor(val context: Context) {
     var wifiOnly: Boolean
         get() = prefs.getBoolean("wifiOnly", true)
         set(v) { prefs.edit().putBoolean("wifiOnly", v).apply() }
+    var speed: Float
+        get() = prefs.getFloat("speed", 1f)
+        set(v) { prefs.edit().putFloat("speed", v).apply() }
     var queueNewAtTop: Boolean
         get() = prefs.getBoolean("queueNewAtTop", false)
         set(v) { prefs.edit().putBoolean("queueNewAtTop", v).apply() }

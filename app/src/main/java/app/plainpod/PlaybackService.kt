@@ -78,7 +78,13 @@ class PlaybackService : MediaSessionService() {
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(30_000)
             .build()
+        // Playback speed is remembered across restarts of the player.
+        player.setPlaybackSpeed(Library.get(this).speed)
         player.addListener(object : Player.Listener {
+            override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
+                Library.get(this@PlaybackService).speed = playbackParameters.speed
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 handler.removeCallbacks(saver)
                 if (isPlaying) handler.postDelayed(saver, 500) else savePosition(persist = true)
