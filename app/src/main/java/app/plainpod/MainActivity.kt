@@ -246,7 +246,7 @@ private fun Home(
             OutlinedButton(onImport) { Icon(Icons.Default.FileOpen, null); Spacer(Modifier.width(8.dp)); Text("Import a list (OPML)") }
         }
         else when (tab) {
-            else -> LazyColumn {
+            3 -> LazyColumn {
                 items(lib.podcasts.sortedBy { it.title.lowercase() }, key = { it.feedUrl }) { p ->
                     val unplayed = lib.episodes.values.count { it.feedUrl == p.feedUrl && !it.played }
                     Row(
@@ -269,6 +269,7 @@ private fun Home(
                 if (d.isEmpty()) Empty("Nothing downloaded yet. New episodes download automatically; change that in Settings.")
                 else EpisodeList(lib, d, progress, showPodcast = true, onOpen = onEpisode, onPlay = onPlay)
             }
+            else -> {}
         }
     }
 }
