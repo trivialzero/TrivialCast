@@ -107,6 +107,9 @@ class Library private constructor(val context: Context) {
     var wifiOnly: Boolean
         get() = prefs.getBoolean("wifiOnly", true)
         set(v) { prefs.edit().putBoolean("wifiOnly", v).apply() }
+    var queueNewAtTop: Boolean
+        get() = prefs.getBoolean("queueNewAtTop", false)
+        set(v) { prefs.edit().putBoolean("queueNewAtTop", v).apply() }
     var adDetect: Boolean
         get() = prefs.getBoolean("adDetect", false)
         set(v) { prefs.edit().putBoolean("adDetect", v).apply() }
@@ -125,7 +128,11 @@ class Library private constructor(val context: Context) {
 
     // ---------- play queue ----------
 
-    fun enqueue(guid: String) { if (guid !in queue) { queue.add(guid); save() } }
+    fun enqueue(guid: String, top: Boolean = false) {
+        if (guid in queue) return
+        if (top) queue.add(0, guid) else queue.add(guid)
+        save()
+    }
     fun dequeue(guid: String) { if (queue.remove(guid)) save() }
     fun move(guid: String, by: Int) {
         val i = queue.indexOf(guid)
@@ -337,6 +344,7 @@ class Library private constructor(val context: Context) {
                         val uri = c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI))
                         val path = Uri.parse(uri).path.orEmpty()
                         update(e.guid) { it.copy(downloadId = -1, localPath = path) }
+                        if (!e.played) enqueue(e.guid, top = queueNewAtTop)
                         if (adDetect) AdScan.queue(context, this, e.guid)
                     }
                     DownloadManager.STATUS_FAILED -> {

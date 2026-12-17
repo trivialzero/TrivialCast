@@ -234,7 +234,7 @@ private fun Home(
     var tab by rememberSaveable { mutableIntStateOf(0) }
     Column {
         ScrollableTabRow(tab, edgePadding = 0.dp) {
-            listOf("Latest", "Queue", "Downloads", "Subscriptions").forEachIndexed { i, t ->
+            listOf("Queue", "Downloads", "Latest", "Subscriptions").forEachIndexed { i, t ->
                 Tab(tab == i, { tab = i }, text = { Text(t, maxLines = 1) })
             }
         }
@@ -265,9 +265,9 @@ private fun Home(
                     }
                 }
             }
-            0 -> EpisodeList(lib, lib.latest(), progress, showPodcast = true, onOpen = onEpisode, onPlay = onPlay)
-            1 -> QueueList(lib, onOpen = onEpisode, onPlay = onPlay)
-            2 -> {
+            2 -> EpisodeList(lib, lib.latest(), progress, showPodcast = true, onOpen = onEpisode, onPlay = onPlay)
+            0 -> QueueList(lib, onOpen = onEpisode, onPlay = onPlay)
+            1 -> {
                 val d = lib.downloaded()
                 if (d.isEmpty()) Empty("Nothing downloaded yet. New episodes download automatically; change that in Settings.")
                 else EpisodeList(lib, d, progress, showPodcast = true, onOpen = onEpisode, onPlay = onPlay)
@@ -385,6 +385,7 @@ private fun SettingsDialog(lib: Library, onDismiss: () -> Unit) {
     var auto by remember { mutableStateOf(lib.autoDownload) }
     var wifi by remember { mutableStateOf(lib.wifiOnly) }
     var ads by remember { mutableStateOf(lib.adDetect) }
+    var queueTop by remember { mutableStateOf(lib.queueNewAtTop) }
     var skipAds by remember { mutableStateOf(lib.adSkip) }
     var charging by remember { mutableStateOf(lib.chargingOnly) }
     var modelStatus by remember { mutableStateOf("") }
@@ -404,6 +405,13 @@ private fun SettingsDialog(lib: Library, onDismiss: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Only on Wi-Fi", Modifier.weight(1f))
                     Switch(wifi, { wifi = it }, enabled = auto)
+                }
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                Text("Finished downloads go into the queue at the")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(!queueTop, { queueTop = false }); Text("Bottom", Modifier.clickable { queueTop = false })
+                    Spacer(Modifier.width(16.dp))
+                    RadioButton(queueTop, { queueTop = true }); Text("Top", Modifier.clickable { queueTop = true })
                 }
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -429,7 +437,7 @@ private fun SettingsDialog(lib: Library, onDismiss: () -> Unit) {
             TextButton({
                 lib.autoDownload = auto; lib.wifiOnly = wifi
                 RefreshWorker.schedule(ctx, auto)
-                lib.adSkip = skipAds; lib.chargingOnly = charging
+                lib.adSkip = skipAds; lib.chargingOnly = charging; lib.queueNewAtTop = queueTop
                 if (ads != lib.adDetect) {
                     lib.adDetect = ads
                     if (ads) { AdScan.ensureModel(ctx, lib); AdScan.queueAll(ctx, lib) }
