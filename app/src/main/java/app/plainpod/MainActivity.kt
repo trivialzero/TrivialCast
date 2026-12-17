@@ -400,6 +400,27 @@ private fun SettingsDialog(lib: Library, onDismiss: () -> Unit) {
     var charging by remember { mutableStateOf(lib.chargingOnly) }
     val modelStatus = lib.modelStatus
     var trainMsg by remember { mutableStateOf("") }
+    var backupMsg by remember { mutableStateOf("") }
+    var confirmRestore by remember { mutableStateOf<Uri?>(null) }
+    val restorer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> confirmRestore = uri }
+    confirmRestore?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { confirmRestore = null },
+            title = { Text("Restore this backup?") },
+            text = { Text("It replaces the shows, queue and progress on this phone. Downloaded audio isn't in backups, so episodes will need downloading again.") },
+            confirmButton = {
+                TextButton({
+                    confirmRestore = null
+                    backupMsg = try {
+                        "Restored ${Backup.restore(ctx, lib, uri)} shows"
+                    } catch (ex: Exception) {
+                        "Couldn't restore: ${ex.message}"
+                    }
+                }) { Text("Restore") }
+            },
+            dismissButton = { TextButton({ confirmRestore = null }) { Text("Cancel") } },
+        )
+    }
     val trainImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) trainMsg = try {
             val n = Training.import(ctx, lib, uri); "Imported training for $n show${if (n == 1) "" else "s"}"
@@ -423,6 +444,16 @@ private fun SettingsDialog(lib: Library, onDismiss: () -> Unit) {
                     Text("Only on Wi-Fi", Modifier.weight(1f))
                     Switch(wifi, { wifi = it }, enabled = auto)
                 }
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                Text("Backup: your shows, queue, progress, settings, transcripts and ad training in one file (not the audio).",
+                    style = MaterialTheme.typography.bodySmall)
+                Row {
+                    TextButton({ runCatching { Backup.export(ctx, lib) }.onFailure { backupMsg = "Backup failed: ${it.message}" } }) {
+                        Text("Back up")
+                    }
+                    TextButton({ restorer.launch(arrayOf("*/*")) }) { Text("Restore") }
+                }
+                if (backupMsg.isNotEmpty()) Text(backupMsg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 Text("Finished downloads go into the queue at the")
                 Row(verticalAlignment = Alignment.CenterVertically) {

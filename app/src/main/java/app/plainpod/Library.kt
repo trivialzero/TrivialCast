@@ -479,6 +479,21 @@ class Library private constructor(val context: Context) {
         tmp.renameTo(file)
     }
 
+    /** Re-reads everything from disk, after a restore. Downloads that aren't on this phone are forgotten. */
+    fun reload() {
+        podcasts.clear(); episodes.clear(); queue.clear()
+        adCache.clear(); adProgress.clear(); adStep.clear(); nowRequested.clear()
+        load()
+        for (e in episodes.values.toList()) {
+            val missing = e.localPath.isNotEmpty() && !File(e.localPath).exists()
+            if (missing || e.downloadId >= 0) {
+                episodes[e.guid] = e.copy(downloadId = -1, localPath = if (missing) "" else e.localPath,
+                    adStatus = if (missing && e.adStatus != "done") "" else e.adStatus)
+            }
+        }
+        save()
+    }
+
     private fun load() {
         if (!file.exists()) return
         try {
