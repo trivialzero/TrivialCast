@@ -224,7 +224,7 @@ private fun App(lib: Library, controller: MediaController?) {
                 },
             )
         },
-        bottomBar = { PlayerBar(lib, controller) { expanded = true } },
+        bottomBar = { PlayerBar(lib, controller, transcriptShown = false) { expanded = true } },
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             when (screen) {
@@ -295,7 +295,7 @@ private fun NowPlaying(lib: Library, c: MediaController, onClose: () -> Unit) {
                     }
                 }
             }
-            PlayerBar(lib, c, null)
+            PlayerBar(lib, c, transcriptShown = true, onToggle = onClose)
         }
     }
 }
@@ -902,7 +902,7 @@ private fun SearchScreen(lib: Library, onImport: () -> Unit, onAdded: (String) -
 }
 
 @Composable
-private fun PlayerBar(lib: Library, c: MediaController?, onExpand: (() -> Unit)?) {
+private fun PlayerBar(lib: Library, c: MediaController?, transcriptShown: Boolean, onToggle: () -> Unit) {
     if (c == null) return
     var tick by remember { mutableIntStateOf(0) }
     DisposableEffect(c) {
@@ -922,13 +922,29 @@ private fun PlayerBar(lib: Library, c: MediaController?, onExpand: (() -> Unit)?
     val speeds = listOf(1f, 1.25f, 1.5f, 1.75f, 2f)
     val skip = lib.lastSkip?.takeIf { it.guid == item.mediaId && System.currentTimeMillis() - it.at < 10_000 }
 
+    Column(
+        Modifier.fillMaxWidth().pointerInput(transcriptShown) {
+            // Drag up to show the transcript, down to hide it.
+            detectVerticalDragGestures { _, d -> if (!transcriptShown && d < -25 || transcriptShown && d > 25) onToggle() }
+        },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+    // A tab that grows out of the top of the player.
+    Surface(
+        onClick = onToggle,
+        shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
+        tonalElevation = 6.dp,
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Row(Modifier.padding(start = 14.dp, end = 18.dp, top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (transcriptShown) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp, null, Modifier.size(20.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(if (transcriptShown) "Hide transcript" else "Show transcript", style = MaterialTheme.typography.labelLarge)
+        }
+    }
     Surface(tonalElevation = 6.dp) {
         Column(
-            Modifier.fillMaxWidth()
-                .then(if (onExpand != null) Modifier.pointerInput(Unit) {
-                    detectVerticalDragGestures { _, d -> if (d < -25) onExpand() }
-                } else Modifier)
-                .navigationBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp),
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp),
         ) {
             if (skip != null) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Skipped ad (${fmt(skip.ad.end - skip.ad.start)})", Modifier.weight(1f),
@@ -938,10 +954,6 @@ private fun PlayerBar(lib: Library, c: MediaController?, onExpand: (() -> Unit)?
                     lib.lastSkip = null
                     c.seekTo(skip.ad.start)
                 }) { Text("Undo") }
-            }
-            if (onExpand != null) Box(Modifier.fillMaxWidth().clickable { onExpand() }, contentAlignment = Alignment.Center) {
-                Box(Modifier.padding(vertical = 2.dp).size(36.dp, 4.dp).background(
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f), RoundedCornerShape(2.dp)))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Art(e?.let { lib.podcast(it.feedUrl)?.imageUrl }.orEmpty(), 40)
@@ -975,6 +987,7 @@ private fun PlayerBar(lib: Library, c: MediaController?, onExpand: (() -> Unit)?
                 IconButton({ c.seekForward() }) { Icon(Icons.Default.Forward30, "Forward 30 seconds") }
             }
         }
+    }
     }
 }
 
