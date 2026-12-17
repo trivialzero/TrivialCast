@@ -61,6 +61,9 @@ class Library private constructor(val context: Context) {
     val episodes = mutableStateMapOf<String, Episode>() // keyed by guid
     val queue = mutableStateListOf<String>() // guids, in play order
     val adProgress = mutableStateMapOf<String, Float>()
+    val adStep = mutableStateMapOf<String, String>() // what the ad finder is doing right now, per episode
+    val nowRequested = mutableStateListOf<String>() // episodes the user asked to check right away
+    var modelStatus by mutableStateOf("")
     var lastSkip by mutableStateOf<Skip?>(null)
     private val allowedAds = mutableSetOf<Pair<String, Long>>() // ads the user chose to hear this session
     private val adCache = mutableMapOf<String, List<AdRange>>()

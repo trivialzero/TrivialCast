@@ -120,6 +120,7 @@ private fun App(lib: Library, controller: MediaController?) {
     LaunchedEffect(Unit) {
         while (true) {
             progress = lib.pollDownloads()
+            if (lib.adDetect) lib.modelStatus = AdScan.pollModel(lib.context, lib)
             delay(1000)
         }
     }
@@ -388,8 +389,7 @@ private fun SettingsDialog(lib: Library, onDismiss: () -> Unit) {
     var queueTop by remember { mutableStateOf(lib.queueNewAtTop) }
     var skipAds by remember { mutableStateOf(lib.adSkip) }
     var charging by remember { mutableStateOf(lib.chargingOnly) }
-    var modelStatus by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { while (true) { modelStatus = AdScan.pollModel(ctx, lib); delay(1000) } }
+    val modelStatus = lib.modelStatus
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Settings") },
@@ -517,10 +517,17 @@ private fun Details(
                 Spacer(Modifier.height(20.dp))
                 Text("Transcript and ads", style = MaterialTheme.typography.titleMedium)
                 val label = adLabel(lib, e)
-                if (label.isNotEmpty()) Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                if (label.isNotEmpty()) Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.secondary)
+                if (e.adStatus == "scanning" || e.guid in lib.nowRequested) {
+                    val f = lib.adProgress[e.guid]
+                    Spacer(Modifier.height(6.dp))
+                    if (f != null && f > 0f) LinearProgressIndicator({ f }, Modifier.fillMaxWidth())
+                    else LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(6.dp))
+                }
                 if (e.adStatus != "done" && e.adStatus != "scanning") {
-                    OutlinedButton({ AdScan.queue(ctx, lib, e.guid); AdScan.schedule(ctx, lib, now = true) }) {
-                        Text("Find ads now")
+                    if (e.guid !in lib.nowRequested) OutlinedButton({ AdScan.runNow(ctx, lib, e.guid) }) {
+                        Text(if (e.adStatus == "failed") "Try again" else "Find ads now")
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -567,10 +574,15 @@ private fun Details(
 private fun adLabel(lib: Library, e: Episode): String {
     if (e.localPath.isEmpty() || !lib.adDetect) return ""
     return when (e.adStatus) {
-        "queued" -> if (lib.chargingOnly) "Ads: will check while charging" else "Ads: waiting to check"
-        "scanning" -> "Finding ads " + (lib.adProgress[e.guid]?.let { "${(it * 100).toInt()}%" } ?: "")
+        "queued" -> when {
+            e.guid in lib.nowRequested && !lib.modelReady -> "Step 1 of 3: Getting speech model · " + lib.modelStatus
+            e.guid in lib.nowRequested -> lib.adStep[e.guid] ?: "Starting…"
+            lib.chargingOnly -> "Ads: will check next time you charge"
+            else -> "Ads: waiting to check"
+        }
+        "scanning" -> lib.adStep[e.guid] ?: "Finding ads…"
         "done" -> if (e.adCount == 0) "No ads found" else "${e.adCount} ad${if (e.adCount > 1) "s" else ""} cut · ${fmt(e.adCutMs)}"
-        "failed" -> "Couldn't check this one for ads"
+        "failed" -> "Ad check failed" + (lib.adStep[e.guid]?.let { ": $it" } ?: "")
         else -> ""
     }
 }

@@ -190,6 +190,11 @@ object AdDetector {
     }
 }
 
+private fun fmtMs(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s % 3600) / 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+}
+
 // ---------- saved transcripts ----------
 
 object AdStore {
@@ -263,12 +268,36 @@ object AdScan {
                     lib.modelReady = true
                     lib.modelDownloadId = -1
                     schedule(ctx, lib)
+                    if (lib.nowRequested.isNotEmpty()) schedule(ctx, lib, now = true)
                     "Ad finder ready"
                 }
-                DownloadManager.STATUS_FAILED -> { dm.remove(id); lib.modelDownloadId = -1; "Model download failed, toggle to retry" }
-                else -> "Downloading speech model" + if (total > 0) " ${done * 100 / total}%" else ""
+                DownloadManager.STATUS_FAILED -> {
+                    val reason = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+                    dm.remove(id); lib.modelDownloadId = -1
+                    "Speech model download failed (code $reason). Tap Find ads now to retry"
+                }
+                DownloadManager.STATUS_PAUSED -> "Speech model download paused, waiting for a connection"
+                DownloadManager.STATUS_PENDING -> "Speech model download starting"
+                else -> "Downloading speech model" + (if (total > 0) " ${done * 100 / total}%" else "") +
+                    " · ${done / 1_048_576} of ${if (total > 0) total / 1_048_576 else 57} MB"
             }
         }
+    }
+
+    /** "Find ads now": downloads the model first if needed, then runs without waiting for the charger. */
+    fun runNow(ctx: Context, lib: Library, guid: String) {
+        val e = lib.episodes[guid] ?: return
+        if (e.localPath.isEmpty()) return
+        lib.adStep.remove(guid)
+        if (guid !in lib.nowRequested) lib.nowRequested.add(guid)
+        lib.update(guid) { it.copy(adStatus = "queued") }
+        if (!lib.modelReady || !modelFile(ctx).exists()) {
+            lib.modelReady = false
+            ensureModel(ctx, lib)
+            lib.modelStatus = pollModel(ctx, lib)
+            return
+        }
+        schedule(ctx, lib, now = true)
     }
 
     /** Marks an episode for ad finding and makes sure the worker will run. */
@@ -289,12 +318,13 @@ object AdScan {
 
     fun schedule(ctx: Context, lib: Library, now: Boolean = false) {
         if (!lib.adDetect || !lib.modelReady) return
+        if (now) WorkManager.getInstance(ctx).cancelUniqueWork("adscan-now")
         val req = OneTimeWorkRequestBuilder<AdScanWorker>()
             .setConstraints(Constraints.Builder().setRequiresCharging(lib.chargingOnly && !now).build())
             .build()
         WorkManager.getInstance(ctx).enqueueUniqueWork(
             if (now) "adscan-now" else "adscan",
-            if (now) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.APPEND_OR_REPLACE, req,
+            if (now) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.APPEND_OR_REPLACE, req,
         )
     }
 
@@ -303,28 +333,37 @@ object AdScan {
         val prev = withContext(Dispatchers.IO) { AdStore.load(ctx, e.guid) }
         val segs = prev?.segments?.toMutableList() ?: mutableListOf()
         var doneMs = prev?.doneMs ?: 0L
+        suspend fun step(text: String, frac: Float? = null) = withContext(Dispatchers.Main) {
+            lib.adStep[e.guid] = text
+            if (frac != null) lib.adProgress[e.guid] = frac
+        }
+        step("Step 2 of 3: Opening audio")
         withContext(Dispatchers.Default) {
             AudioDecoder(e.localPath).use { dec ->
                 dec.seekTo(doneMs)
                 val total = dec.durationMs.takeIf { it > 0 } ?: (e.durationSec * 1000)
+                fun pct() = if (total > 0) (doneMs * 100 / total).coerceIn(0, 99) else 0
                 while (!stopped()) {
-                    val samples = dec.read(16_000 * 300) ?: break // five minutes at a time
+                    step("Step 2 of 3: Transcribing ${fmtMs(doneMs)} of ${fmtMs(total)} · ${pct()}%")
+                    val samples = dec.read(16_000 * 120) ?: break // two minutes at a time
                     val start = doneMs
                     if (samples.size >= 16_000) {
                         for (s in Whisper.transcribe(handle, samples)) segs += s.copy(t0 = s.t0 + start, t1 = s.t1 + start)
                     }
                     doneMs += samples.size * 1000L / 16_000
                     AdStore.save(ctx, e.guid, Transcript(segs, doneMs, false, emptyList()))
-                    val frac = if (total > 0) (doneMs.toFloat() / total).coerceIn(0f, 0.99f) else 0f
-                    withContext(Dispatchers.Main) { lib.adProgress[e.guid] = frac }
+                    step("Step 2 of 3: Transcribing ${fmtMs(doneMs)} of ${fmtMs(total)} · ${pct()}%", pct() / 100f)
                 }
             }
         }
         if (stopped()) return
+        step("Step 3 of 3: Finding ads in the transcript")
         val ads = AdDetector.detect(segs)
         withContext(Dispatchers.IO) { AdStore.save(ctx, e.guid, Transcript(segs, doneMs, true, ads)) }
         withContext(Dispatchers.Main) {
             lib.adProgress.remove(e.guid)
+            lib.adStep.remove(e.guid)
+            lib.nowRequested.remove(e.guid)
             lib.forgetAds(e.guid)
             lib.update(e.guid) { it.copy(adStatus = "done", adCount = ads.size, adCutMs = ads.sumOf { a -> a.end - a.start }) }
         }
@@ -337,10 +376,33 @@ class AdScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
         try {
             val ctx = applicationContext
             val lib = withContext(Dispatchers.Main) { Library.get(ctx) }
-            if (!lib.modelReady || !AdScan.modelFile(ctx).exists()) return Result.success()
+            suspend fun failAll(msg: String) = withContext(Dispatchers.Main) {
+                lib.episodes.values.filter { it.adStatus in setOf("queued", "scanning") }.forEach { e ->
+                    lib.adStep[e.guid] = msg
+                    lib.nowRequested.remove(e.guid)
+                    lib.update(e.guid) { it.copy(adStatus = "failed") }
+                }
+            }
+            if (!lib.modelReady || !AdScan.modelFile(ctx).exists()) {
+                withContext(Dispatchers.Main) { lib.modelReady = false; AdScan.ensureModel(ctx, lib) }
+                return Result.success()
+            }
             runCatching { setForeground(foregroundInfo()) }
-            val handle = withContext(Dispatchers.Default) { Whisper.nativeInit(AdScan.modelFile(ctx).path) }
-            if (handle == 0L) return Result.failure()
+            withContext(Dispatchers.Main) {
+                lib.episodes.values.filter { it.adStatus in setOf("queued", "scanning") && it.guid in lib.nowRequested }
+                    .forEach { lib.adStep[it.guid] = "Step 1 of 3: Loading speech model" }
+            }
+            val handle = try {
+                withContext(Dispatchers.Default) { Whisper.nativeInit(AdScan.modelFile(ctx).path) }
+            } catch (t: Throwable) {
+                failAll("Couldn't start the speech engine: ${t.message ?: t.javaClass.simpleName}")
+                return Result.success()
+            }
+            if (handle == 0L) {
+                withContext(Dispatchers.Main) { lib.modelReady = false; lib.modelDownloadId = -1 }
+                failAll("The speech model file is damaged. Tap Find ads now to download it again")
+                return Result.success()
+            }
             try {
                 while (!isStopped) {
                     val e = withContext(Dispatchers.Main) {
@@ -348,12 +410,17 @@ class AdScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
                             .filter { it.adStatus in setOf("queued", "scanning") && it.localPath.isNotEmpty() }
                             .maxByOrNull { it.published }
                     } ?: break
-                    withContext(Dispatchers.Main) { lib.update(e.guid) { it.copy(adStatus = "scanning") } }
+                    withContext(Dispatchers.Main) {
+                        lib.adStep[e.guid] = "Step 1 of 3: Loading speech model"
+                        lib.update(e.guid) { it.copy(adStatus = "scanning") }
+                    }
                     try {
                         AdScan.scan(ctx, lib, e, handle) { isStopped }
-                    } catch (ex: Exception) {
+                    } catch (t: Throwable) {
                         withContext(Dispatchers.Main) {
                             lib.adProgress.remove(e.guid)
+                            lib.nowRequested.remove(e.guid)
+                            lib.adStep[e.guid] = t.message ?: t.javaClass.simpleName
                             lib.update(e.guid) { it.copy(adStatus = "failed") }
                         }
                     }
