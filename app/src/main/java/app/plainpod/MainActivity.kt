@@ -17,6 +17,14 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -153,6 +161,8 @@ private fun App(lib: Library, controller: MediaController?) {
         startEpisode(controller ?: return, lib, e)
     }
 
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Box(Modifier.fillMaxSize()) {
     Scaffold(
         snackbarHost = { SnackbarHost(snack) },
         topBar = {
@@ -209,7 +219,7 @@ private fun App(lib: Library, controller: MediaController?) {
                 },
             )
         },
-        bottomBar = { PlayerBar(lib, controller) },
+        bottomBar = { PlayerBar(lib, controller) { expanded = true } },
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             when (screen) {
@@ -224,6 +234,121 @@ private fun App(lib: Library, controller: MediaController?) {
                 }
             }
         }
+    }
+    val c = controller
+    if (expanded && c != null && c.currentMediaItem != null) NowPlaying(lib, c) { expanded = false }
+    }
+}
+
+/** Full-screen player: drag the play bar up to open, down to close. Shows the transcript in time with the audio. */
+@Composable
+private fun NowPlaying(lib: Library, c: MediaController, onClose: () -> Unit) {
+    BackHandler(onBack = onClose)
+    var pos by remember { mutableLongStateOf(c.currentPosition) }
+    LaunchedEffect(c) { while (true) { pos = c.currentPosition; delay(150) } }
+    val guid = c.currentMediaItem?.mediaId.orEmpty()
+    val e = lib.episodes[guid]
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var transcript by remember(guid) { mutableStateOf<Transcript?>(null) }
+    LaunchedEffect(guid, e?.adStatus, e?.adCutMs, lib.adProgress[guid]) {
+        transcript = withContext(Dispatchers.IO) { AdStore.load(ctx, guid) }
+    }
+    Surface(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .pointerInput(Unit) { detectVerticalDragGestures { _, d -> if (d > 25) onClose() } }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClose) { Icon(Icons.Default.KeyboardArrowDown, "Close player") }
+                Art(e?.let { lib.podcast(it.feedUrl)?.imageUrl }.orEmpty(), 48)
+                Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                    Text(e?.title ?: c.currentMediaItem?.mediaMetadata?.title?.toString().orEmpty(),
+                        maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                    Text(e?.let { lib.podcast(it.feedUrl)?.title }.orEmpty(), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                }
+            }
+            HorizontalDivider()
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                val t = transcript
+                if (t != null && t.segments.isNotEmpty()) LiveTranscript(t, pos) { c.seekTo(it) }
+                else Column(
+                    Modifier.fillMaxSize().padding(32.dp),
+                    verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    val msg = when {
+                        e == null -> "No transcript for this episode."
+                        e.localPath.isEmpty() -> "Download this episode to get a transcript."
+                        !lib.adDetect -> "Transcripts come from the ad finder. Turn on \"Find ads in downloads\" in Settings."
+                        else -> adLabel(lib, e).ifEmpty { "No transcript yet." }
+                    }
+                    Text(msg, style = MaterialTheme.typography.bodyLarge)
+                    if (e != null && e.localPath.isNotEmpty() && lib.adDetect && e.adStatus != "scanning" && e.guid !in lib.nowRequested) {
+                        Spacer(Modifier.height(12.dp))
+                        Button({ AdScan.runNow(ctx, lib, e.guid) }) { Text("Transcribe now") }
+                    }
+                }
+            }
+            PlayerBar(lib, c, null)
+        }
+    }
+}
+
+@Composable
+private fun LiveTranscript(t: Transcript, pos: Long, onSeek: (Long) -> Unit) {
+    val segs = t.segments
+    val cur = segs.indexOfLast { it.t0 <= pos }.coerceAtLeast(0)
+    val list = rememberLazyListState()
+    val dragged by list.interactionSource.collectIsDraggedAsState()
+    var userAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(dragged) { while (dragged) { userAt = System.currentTimeMillis(); delay(500) } }
+    val follow = System.currentTimeMillis() - userAt > 6_000
+    LaunchedEffect(cur, follow) { if (follow) list.animateScrollToItem((cur - 2).coerceAtLeast(0)) }
+    val hi = MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
+    val adBg = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.15f)
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(16.dp)) {
+            items(segs.size) { i ->
+                val s = segs[i]
+                val ad = t.ads.firstOrNull { s.t0 < it.end && s.t1 > it.start }
+                val now = i == cur
+                val text = if (!now) AnnotatedString(s.text) else buildAnnotatedString {
+                    val words = s.timedWords()
+                    val w = words.indexOfLast { it.t0 <= pos }
+                    words.forEachIndexed { k, word ->
+                        if (k > 0) append(" ")
+                        if (k == w) withStyle(SpanStyle(background = hi, fontWeight = FontWeight.Bold)) { append(word.text) }
+                        else append(word.text)
+                    }
+                }
+                Column(
+                    Modifier.fillMaxWidth()
+                        .then(if (ad != null) Modifier.background(adBg) else Modifier)
+                        .clickable { userAt = 0; onSeek(s.t0) }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                ) {
+                    if (ad != null && (i == 0 || segs[i - 1].let { p -> !(p.t0 < ad.end && p.t1 > ad.start) })) {
+                        Text("Ad, skipped", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                    }
+                    Text(
+                        text,
+                        style = if (now) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge,
+                        color = when {
+                            now -> MaterialTheme.colorScheme.onSurface
+                            i < cur -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+                        },
+                    )
+                }
+            }
+            if (!t.complete) item {
+                Text("Still transcribing, ${fmt(t.doneMs)} done so far", Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        if (!follow) SmallFloatingActionButton(
+            { userAt = 0 }, Modifier.align(Alignment.BottomEnd).padding(16.dp),
+        ) { Icon(Icons.Default.MyLocation, "Back to what's playing") }
     }
 }
 
@@ -758,7 +883,7 @@ private fun SearchScreen(lib: Library, onImport: () -> Unit, onAdded: (String) -
 }
 
 @Composable
-private fun PlayerBar(lib: Library, c: MediaController?) {
+private fun PlayerBar(lib: Library, c: MediaController?, onExpand: (() -> Unit)?) {
     if (c == null) return
     var tick by remember { mutableIntStateOf(0) }
     DisposableEffect(c) {
@@ -779,7 +904,13 @@ private fun PlayerBar(lib: Library, c: MediaController?) {
     val skip = lib.lastSkip?.takeIf { it.guid == item.mediaId && System.currentTimeMillis() - it.at < 10_000 }
 
     Surface(tonalElevation = 6.dp) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Column(
+            Modifier.fillMaxWidth()
+                .then(if (onExpand != null) Modifier.pointerInput(Unit) {
+                    detectVerticalDragGestures { _, d -> if (d < -25) onExpand() }
+                } else Modifier)
+                .navigationBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp),
+        ) {
             if (skip != null) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Skipped ad (${fmt(skip.ad.end - skip.ad.start)})", Modifier.weight(1f),
                     style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
@@ -788,6 +919,10 @@ private fun PlayerBar(lib: Library, c: MediaController?) {
                     lib.lastSkip = null
                     c.seekTo(skip.ad.start)
                 }) { Text("Undo") }
+            }
+            if (onExpand != null) Box(Modifier.fillMaxWidth().clickable { onExpand() }, contentAlignment = Alignment.Center) {
+                Box(Modifier.padding(vertical = 2.dp).size(36.dp, 4.dp).background(
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f), RoundedCornerShape(2.dp)))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Art(e?.let { lib.podcast(it.feedUrl)?.imageUrl }.orEmpty(), 40)

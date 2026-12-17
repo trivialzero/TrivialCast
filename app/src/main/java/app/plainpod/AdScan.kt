@@ -27,7 +27,23 @@ import java.io.File
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 
-data class Segment(val t0: Long, val t1: Long, val text: String)
+data class Word(val t0: Long, val t1: Long, val text: String)
+
+data class Segment(val t0: Long, val t1: Long, val text: String, val words: List<Word> = emptyList()) {
+    /** Word timings: real ones from the speech model, or spread evenly by length for older transcripts. */
+    fun timedWords(): List<Word> {
+        if (words.isNotEmpty()) return words
+        val parts = text.split(' ').filter { it.isNotBlank() }
+        val total = parts.sumOf { it.length + 1 }.coerceAtLeast(1)
+        var at = t0
+        return parts.map { w ->
+            val len = (t1 - t0) * (w.length + 1) / total
+            Word(at, at + len, w).also { at += len }
+        }
+    }
+
+    fun shifted(by: Long) = copy(t0 = t0 + by, t1 = t1 + by, words = words.map { it.copy(t0 = it.t0 + by, t1 = it.t1 + by) })
+}
 data class AdRange(val start: Long, val end: Long, val reason: String)
 data class Transcript(
     val segments: List<Segment>, val doneMs: Long, val complete: Boolean, val ads: List<AdRange>,
@@ -89,10 +105,27 @@ object Whisper {
 
     fun transcribe(handle: Long, samples: FloatArray): List<Segment> {
         val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-        return String(nativeTranscribe(handle, samples, threads), Charsets.UTF_8).lines().mapNotNull { line ->
-            val p = line.split('\t', limit = 3)
-            if (p.size < 3) null else Segment(p[0].toLongOrNull() ?: 0, p[1].toLongOrNull() ?: 0, p[2].trim())
-        }.filter { it.text.isNotEmpty() && !it.text.startsWith("[") }
+        val segs = mutableListOf<Segment>()
+        var cur: Segment? = null
+        val words = mutableListOf<Word>()
+        fun flush() { cur?.let { segs += it.copy(words = words.toList()) }; words.clear() }
+        for (line in String(nativeTranscribe(handle, samples, threads), Charsets.UTF_8).lines()) {
+            val p = line.split('\t', limit = 4)
+            if (p.size < 4) continue
+            val t0 = p[1].toLongOrNull() ?: 0
+            val t1 = p[2].toLongOrNull() ?: 0
+            when (p[0]) {
+                "S" -> { flush(); cur = Segment(t0, t1, p[3].trim()) }
+                "T" -> {
+                    val tok = p[3]
+                    if (tok.startsWith(" ") || words.isEmpty()) words += Word(t0, t1, tok.trim())
+                    else words[words.lastIndex] = words.last().let { it.copy(t1 = t1, text = it.text + tok) }
+                }
+            }
+        }
+        flush()
+        return segs.map { s -> s.copy(words = s.words.filter { it.text.isNotBlank() }) }
+            .filter { it.text.isNotEmpty() && !it.text.startsWith("[") }
     }
 }
 
@@ -265,7 +298,15 @@ object AdStore {
             val s = o.getJSONArray("segments")
             val a = o.getJSONArray("ads")
             Transcript(
-                (0 until s.length()).map { s.getJSONArray(it).let { r -> Segment(r.getLong(0), r.getLong(1), r.getString(2)) } },
+                (0 until s.length()).map {
+                    s.getJSONArray(it).let { r ->
+                        val w = r.optJSONArray(3)
+                        Segment(r.getLong(0), r.getLong(1), r.getString(2),
+                            if (w == null) emptyList() else (0 until w.length()).map { k ->
+                                w.getJSONArray(k).let { x -> Word(x.getLong(0), x.getLong(1), x.getString(2)) }
+                            })
+                    }
+                },
                 o.optLong("doneMs"), o.optBoolean("complete"),
                 (0 until a.length()).map { a.getJSONArray(it).let { r -> AdRange(r.getLong(0), r.getLong(1), r.getString(2)) } },
                 o.optBoolean("edited"),
@@ -277,7 +318,13 @@ object AdStore {
 
     fun save(ctx: Context, guid: String, t: Transcript) {
         val o = JSONObject()
-            .put("segments", JSONArray().apply { t.segments.forEach { put(JSONArray().put(it.t0).put(it.t1).put(it.text)) } })
+            .put("segments", JSONArray().apply {
+                t.segments.forEach { s ->
+                    val row = JSONArray().put(s.t0).put(s.t1).put(s.text)
+                    if (s.words.isNotEmpty()) row.put(JSONArray().apply { s.words.forEach { put(JSONArray().put(it.t0).put(it.t1).put(it.text)) } })
+                    put(row)
+                }
+            })
             .put("ads", JSONArray().apply { t.ads.forEach { put(JSONArray().put(it.start).put(it.end).put(it.reason)) } })
             .put("doneMs", t.doneMs).put("complete", t.complete).put("edited", t.edited)
         val f = file(ctx, guid)
@@ -406,7 +453,7 @@ object AdScan {
                     val samples = dec.read(16_000 * 120) ?: break // two minutes at a time
                     val start = doneMs
                     if (samples.size >= 16_000) {
-                        for (s in Whisper.transcribe(handle, samples)) segs += s.copy(t0 = s.t0 + start, t1 = s.t1 + start)
+                        for (s in Whisper.transcribe(handle, samples)) segs += s.shifted(start)
                     }
                     doneMs += samples.size * 1000L / 16_000
                     AdStore.save(ctx, e.guid, Transcript(segs, doneMs, false, emptyList()))

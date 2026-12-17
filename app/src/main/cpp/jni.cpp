@@ -12,7 +12,12 @@ Java_app_plainpod_Whisper_nativeInit(JNIEnv *env, jclass, jstring path) {
     return reinterpret_cast<jlong>(ctx);
 }
 
-// Returns UTF-8 lines of "t0_ms<TAB>t1_ms<TAB>text".
+static void clean(std::string &t) {
+    for (char &c : t) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+}
+
+// Returns UTF-8 lines: "S<TAB>t0_ms<TAB>t1_ms<TAB>segment text", each followed by its
+// tokens as "T<TAB>t0_ms<TAB>t1_ms<TAB>token text" (a leading space starts a new word).
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_app_plainpod_Whisper_nativeTranscribe(JNIEnv *env, jclass, jlong handle, jfloatArray samples, jint threads) {
     auto *ctx = reinterpret_cast<whisper_context *>(handle);
@@ -30,19 +35,27 @@ Java_app_plainpod_Whisper_nativeTranscribe(JNIEnv *env, jclass, jlong handle, jf
         wp.print_special = false;
         wp.print_timestamps = false;
         wp.suppress_blank = true;
+        wp.token_timestamps = true;
         int rc = whisper_full(ctx, wp, data, n);
         env->ReleaseFloatArrayElements(samples, data, JNI_ABORT);
         if (rc == 0) {
             int ns = whisper_full_n_segments(ctx);
+            const whisper_token eot = whisper_token_eot(ctx);
             for (int i = 0; i < ns; i++) {
                 std::string text = whisper_full_get_segment_text(ctx, i);
-                for (char &c : text) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
-                out += std::to_string(whisper_full_get_segment_t0(ctx, i) * 10);
-                out += '\t';
-                out += std::to_string(whisper_full_get_segment_t1(ctx, i) * 10);
-                out += '\t';
-                out += text;
-                out += '\n';
+                clean(text);
+                out += "S\t" + std::to_string(whisper_full_get_segment_t0(ctx, i) * 10) + '\t' +
+                       std::to_string(whisper_full_get_segment_t1(ctx, i) * 10) + '\t' + text + '\n';
+                // Per-token timing, for highlighting the spoken word while playing.
+                int nt = whisper_full_n_tokens(ctx, i);
+                for (int j = 0; j < nt; j++) {
+                    whisper_token_data td = whisper_full_get_token_data(ctx, i, j);
+                    if (td.id >= eot) continue;
+                    std::string tok = whisper_full_get_token_text(ctx, i, j);
+                    clean(tok);
+                    if (tok.empty()) continue;
+                    out += "T\t" + std::to_string(td.t0 * 10) + '\t' + std::to_string(td.t1 * 10) + '\t' + tok + '\n';
+                }
             }
         }
     }
