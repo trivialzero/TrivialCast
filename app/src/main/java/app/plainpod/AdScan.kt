@@ -53,12 +53,20 @@ object LearnStore {
     private fun file(ctx: Context, feedUrl: String) =
         File(File(ctx.filesDir, "learned").apply { mkdirs() }, Integer.toHexString(feedUrl.hashCode()) + ".json")
 
-    fun load(ctx: Context, feedUrl: String): Learned = try {
-        val o = JSONObject(file(ctx, feedUrl).readText())
-        fun set(k: String) = o.getJSONArray(k).let { a -> (0 until a.length()).map { a.getString(it) }.toMutableSet() }
-        Learned(set("ad"), set("notAd"))
-    } catch (_: Exception) {
-        Learned()
+    fun load(ctx: Context, feedUrl: String): Learned {
+        val mine = try {
+            val o = JSONObject(file(ctx, feedUrl).readText())
+            fun set(k: String) = o.getJSONArray(k).let { a -> (0 until a.length()).map { a.getString(it) }.toMutableSet() }
+            Learned(set("ad"), set("notAd"))
+        } catch (_: Exception) {
+            Learned()
+        }
+        // Built-in training from the repo fills in, but this phone's own edits win.
+        Training.defaultsFor(ctx, feedUrl)?.let { d ->
+            mine.ad += d.ad - mine.notAd
+            mine.notAd += d.notAd - mine.ad
+        }
+        return mine
     }
 
     fun save(ctx: Context, feedUrl: String, l: Learned) {

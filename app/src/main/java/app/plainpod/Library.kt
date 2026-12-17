@@ -101,6 +101,7 @@ class Library private constructor(val context: Context) {
         AdStore.save(context, guid, t.copy(ads = ads, edited = true))
         forgetAds(guid)
         update(guid) { it.copy(adStatus = "done", adCount = ads.size, adCutMs = ads.sumOf { a -> a.end - a.start }) }
+        episodes[guid]?.let { Training.logEdit(context, it, t, start, end, isAd) }
         learn(guid, t, start, end, isAd, ads)
     }
 
@@ -143,6 +144,7 @@ class Library private constructor(val context: Context) {
 
     fun forgetLearned(feed: String) {
         LearnStore.forget(context, feed)
+        Training.forgetLog(context, feed)
         recheckShow(feed)
     }
 

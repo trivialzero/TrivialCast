@@ -9,3 +9,9 @@ A tiny Android podcast player: subscribe, download, play. No ads, no accounts, n
 
 GitHub Actions builds a signed `TrivialCast.apk` on every push to `main`.
 The signing key in `app/release.jks` is a personal sideload key, so each new build installs over the last one.
+
+## Ad training
+
+The ad finder learns phrases per show from hand edits. In the app, Settings > Ad training > Export
+shares a `trivialcast-ad-training.json` file. Merge it into `app/src/main/assets/ad-training.json`
+to ship those phrases as built-in defaults in the next build.

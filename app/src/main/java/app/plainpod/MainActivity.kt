@@ -399,6 +399,14 @@ private fun SettingsDialog(lib: Library, onDismiss: () -> Unit) {
     var skipAds by remember { mutableStateOf(lib.adSkip) }
     var charging by remember { mutableStateOf(lib.chargingOnly) }
     val modelStatus = lib.modelStatus
+    var trainMsg by remember { mutableStateOf("") }
+    val trainImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) trainMsg = try {
+            val n = Training.import(ctx, lib, uri); "Imported training for $n show${if (n == 1) "" else "s"}"
+        } catch (ex: Exception) {
+            "Couldn't read that file: ${ex.message}"
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Settings") },
@@ -440,6 +448,16 @@ private fun SettingsDialog(lib: Library, onDismiss: () -> Unit) {
                     Text("Skip found ads while playing", Modifier.weight(1f))
                     Switch(skipAds, { skipAds = it }, enabled = ads)
                 }
+                Spacer(Modifier.height(8.dp))
+                Text("Ad training: what the ad finder learned from your edits, as a file you can back up or add to the app's repo.",
+                    style = MaterialTheme.typography.bodySmall)
+                Row {
+                    TextButton({ runCatching { Training.export(ctx, lib) }.onFailure { trainMsg = "Export failed: ${it.message}" } }) {
+                        Text("Export")
+                    }
+                    TextButton({ trainImporter.launch(arrayOf("*/*")) }) { Text("Import") }
+                }
+                if (trainMsg.isNotEmpty()) Text(trainMsg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
             }
         },
         confirmButton = {
