@@ -237,6 +237,8 @@ class Library private constructor(val context: Context) {
         save()
     }
     fun dequeue(guid: String) { if (queue.remove(guid)) save() }
+    /** A finished episode is marked played and leaves the queue. */
+    fun markFinished(guid: String) { update(guid) { it.copy(played = true, positionMs = 0) }; dequeue(guid) }
     fun move(guid: String, by: Int) {
         val i = queue.indexOf(guid)
         val j = i + by

@@ -18,7 +18,8 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import java.io.File
 
-/** Starts an episode where you left off (after the show's intro skip) and takes it out of the queue. */
+/** Starts an episode where you left off (after the show's intro skip). It stays in the queue (added at the top
+ *  if it wasn't there) until it finishes. */
 fun startEpisode(player: Player, lib: Library, e: Episode, at: Long? = null) {
     val p = lib.podcast(e.feedUrl)
     val uri = if (e.localPath.isNotEmpty() && File(e.localPath).exists()) Uri.fromFile(File(e.localPath)) else Uri.parse(e.audioUrl)
@@ -35,22 +36,20 @@ fun startEpisode(player: Player, lib: Library, e: Episode, at: Long? = null) {
     val intro = (p?.skipIntroSec ?: 0) * 1000L
     val start = at ?: maxOf(if (e.played) 0L else e.positionMs, intro)
     if (e.played) lib.update(e.guid) { it.copy(played = false) }
-    lib.dequeue(e.guid)
+    lib.enqueue(e.guid, top = true)
     player.setMediaItem(item, start)
     player.setPlaybackSpeed(lib.speedFor(e.feedUrl)) // after the item, so the change is saved to the right show
     player.prepare()
     player.play()
 }
 
-/** Plays the first queued episode, if any. */
+/** Plays the first queued episode other than the current one, if any. */
 fun playNext(player: Player, lib: Library): Boolean {
-    while (lib.queue.isNotEmpty()) {
-        val e = lib.episodes[lib.queue.first()]
-        if (e == null) { lib.dequeue(lib.queue.first()); continue }
-        startEpisode(player, lib, e)
-        return true
-    }
-    return false
+    val current = player.currentMediaItem?.mediaId
+    lib.queue.filter { it !in lib.episodes }.forEach { lib.dequeue(it) }
+    val e = lib.queue.firstOrNull { it != current }?.let { lib.episodes[it] } ?: return false
+    startEpisode(player, lib, e)
+    return true
 }
 
 /** Keeps audio playing in the background, with lock-screen and headset controls,
@@ -105,7 +104,7 @@ class PlaybackService : MediaSessionService() {
                 if (playbackState == Player.STATE_ENDED) {
                     val id = player.currentMediaItem?.mediaId ?: return
                     val lib = Library.get(this@PlaybackService)
-                    lib.update(id) { it.copy(played = true, positionMs = 0) }
+                    lib.markFinished(id)
                     playNext(player, lib)
                 }
             }
@@ -157,7 +156,7 @@ class PlaybackService : MediaSessionService() {
         val outro = (lib.podcast(e.feedUrl)?.skipOutroSec ?: 0) * 1000L
         val dur = p.duration
         if (outro <= 0 || dur <= 0 || p.currentPosition < dur - outro) return
-        lib.update(e.guid) { it.copy(played = true, positionMs = 0) }
+        lib.markFinished(e.guid)
         if (!playNext(p, lib)) p.pause()
     }
 

@@ -748,7 +748,7 @@ private fun Details(
                 Spacer(Modifier.width(8.dp))
                 DownloadButton(lib, e, progress[e.guid])
                 QueueButton(lib, e)
-                TextButton({ lib.update(e.guid) { it.copy(played = !it.played, positionMs = 0) } }) {
+                TextButton({ if (e.played) lib.update(e.guid) { it.copy(played = false, positionMs = 0) } else lib.markFinished(e.guid) }) {
                     Text(if (e.played) "Mark unplayed" else "Mark played")
                 }
             }
