@@ -550,6 +550,8 @@ private fun SettingsDialog(lib: Library, onDismiss: () -> Unit) {
     var queueTop by remember { mutableStateOf(lib.queueNewAtTop) }
     var skipAds by remember { mutableStateOf(lib.adSkip) }
     var charging by remember { mutableStateOf(lib.chargingOnly) }
+    // Re-read when Settings opens again after Android's prompt.
+    val unrestricted = remember(lib.modelStatus, lib.adThrottled) { AdScan.unrestricted(ctx) }
     val modelStatus = lib.modelStatus
     var trainMsg by remember { mutableStateOf("") }
     var backupMsg by remember { mutableStateOf("") }
@@ -631,6 +633,11 @@ private fun SettingsDialog(lib: Library, onDismiss: () -> Unit) {
                     Text("Skip found ads while playing", Modifier.weight(1f))
                     Switch(skipAds, { skipAds = it }, enabled = ads)
                 }
+                if (ads && !unrestricted) {
+                    Text("Android slows ad finding to a crawl when the app is closed unless battery use is set to Unrestricted.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    TextButton({ AdScan.askUnrestricted(ctx) }) { Text("Allow background running") }
+                }
                 Spacer(Modifier.height(8.dp))
                 Text("Ad training: what the ad finder learned from your edits, as a file you can back up or add to the app's repo.",
                     style = MaterialTheme.typography.bodySmall)
@@ -650,7 +657,7 @@ private fun SettingsDialog(lib: Library, onDismiss: () -> Unit) {
                 lib.adSkip = skipAds; lib.chargingOnly = charging; lib.queueNewAtTop = queueTop
                 if (ads != lib.adDetect) {
                     lib.adDetect = ads
-                    if (ads) { AdScan.ensureModel(ctx, lib); AdScan.queueAll(ctx, lib) }
+                    if (ads) { AdScan.ensureModel(ctx, lib); AdScan.queueAll(ctx, lib); AdScan.askUnrestricted(ctx) }
                 } else if (ads) AdScan.schedule(ctx, lib)
                 onDismiss()
             }) { Text("Save") }
@@ -873,7 +880,8 @@ private fun adLabel(lib: Library, e: Episode): String {
             lib.chargingOnly -> "Ads: will check next time you charge"
             else -> "Ads: waiting to check"
         }
-        "scanning" -> lib.adStep[e.guid] ?: "Finding ads…"
+        "scanning" -> (lib.adStep[e.guid] ?: "Finding ads…") +
+            (if (lib.adThrottled) " · slowed by Android, allow background running in Settings" else "")
         "done" -> if (e.adCount == 0) "No ads found" else "${e.adCount} ad${if (e.adCount > 1) "s" else ""} cut · ${fmt(e.adCutMs)}"
         "failed" -> "Ad check failed" + (lib.adStep[e.guid]?.let { ": $it" } ?: "")
         else -> ""

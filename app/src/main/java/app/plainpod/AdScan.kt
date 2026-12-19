@@ -3,7 +3,11 @@ package app.plainpod
 import android.app.DownloadManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.os.PowerManager
+import android.provider.Settings
 import android.content.pm.ServiceInfo
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -504,6 +508,22 @@ object AdScan {
         }
     }
 
+    /** Android only lets a closed app run full-speed background work if battery use is "Unrestricted". */
+    fun unrestricted(ctx: Context): Boolean =
+        ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName)
+
+    /** Shows Android's own "Let app always run in background?" prompt. */
+    fun askUnrestricted(ctx: Context) {
+        if (unrestricted(ctx)) return
+        val ask = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { ctx.startActivity(ask) }.onFailure {
+            runCatching {
+                ctx.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+    }
+
     /** "Find ads now": downloads the model first if needed, then runs without waiting for the charger. */
     fun runNow(ctx: Context, lib: Library, guid: String) {
         val e = lib.episodes[guid] ?: return
@@ -617,7 +637,9 @@ class AdScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
                 withContext(Dispatchers.Main) { lib.modelReady = false; AdScan.ensureModel(ctx, lib) }
                 return Result.success()
             }
-            runCatching { setForeground(foregroundInfo()) }
+            // Without the foreground notification Android throttles the job and stops it after ~10 minutes.
+            val fg = runCatching { setForeground(foregroundInfo()) }.isSuccess
+            withContext(Dispatchers.Main) { lib.adThrottled = !fg }
             withContext(Dispatchers.Main) {
                 lib.episodes.values.filter { it.adStatus in setOf("queued", "scanning") && it.guid in lib.nowRequested }
                     .forEach { lib.adStep[it.guid] = "Step 1 of 3: Loading speech model" }
@@ -680,5 +702,15 @@ class AdScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
 
     companion object {
         private val running = AtomicBoolean(false)
+    }
+}
+
+/** Notices a finished download right away, even with the app closed, so ad finding can start. */
+class DownloadDoneReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        if (intent.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
+        val lib = Library.get(ctx.applicationContext)
+        lib.pollDownloads()
+        if (lib.adDetect) AdScan.schedule(ctx.applicationContext, lib)
     }
 }

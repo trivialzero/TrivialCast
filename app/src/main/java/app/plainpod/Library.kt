@@ -69,6 +69,8 @@ class Library private constructor(val context: Context) {
     val nowRequested = mutableStateListOf<String>() // episodes the user asked to check right away
     var modelStatus by mutableStateOf("")
     var lastSkip by mutableStateOf<Skip?>(null)
+    /** True when Android wouldn't let the ad finder run as a foreground job, so it runs throttled. */
+    var adThrottled by mutableStateOf(false)
     private val allowedAds = mutableSetOf<Pair<String, Long>>() // ads the user chose to hear this session
     private val adCache = mutableMapOf<String, List<AdRange>>()
     private val adLoading = mutableSetOf<String>()
