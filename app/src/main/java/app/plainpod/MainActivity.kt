@@ -690,7 +690,7 @@ private fun DownloadButton(lib: Library, e: Episode, state: DownloadState?) {
     }
     when {
         e.localPath.isNotEmpty() -> IconButton({ confirm = true }) {
-            Icon(Icons.Default.DownloadDone, "Delete download", tint = MaterialTheme.colorScheme.secondary)
+            Icon(Icons.Default.Delete, "Delete download")
         }
         e.downloadId >= 0 -> IconButton({ confirm = true }) {
             if (p != null && p > 0f) CircularProgressIndicator({ p }, Modifier.size(22.dp), strokeWidth = 2.dp)
@@ -730,8 +730,10 @@ private fun Details(
     var selB by remember(e.guid) { mutableStateOf<Int?>(null) }
     val p = lib.podcast(e.feedUrl)
     val sel: IntRange? = selA?.let { a -> val b = selB ?: a; minOf(a, b)..maxOf(a, b) }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     Box(Modifier.fillMaxSize()) {
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(top = 16.dp, bottom = if (editing) 140.dp else 16.dp)) {
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), state = listState, contentPadding = PaddingValues(top = 16.dp, bottom = if (editing) 140.dp else 16.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Art(p?.imageUrl.orEmpty(), 72)
@@ -849,6 +851,24 @@ private fun Details(
         Modifier.align(Alignment.BottomCenter).fillMaxWidth(), tonalElevation = 8.dp, shadowElevation = 8.dp,
     ) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+            // List item 0 is the episode header, so transcript line i is item i + 1.
+            val adItems = t.ads.mapNotNull { ad -> t.segments.indexOfFirst { it.t1 > ad.start }.takeIf { it >= 0 }?.plus(1) }.distinct()
+            fun go(item: Int) = scope.launch { listState.animateScrollToItem(item.coerceAtLeast(0)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton({ go(1) }) { Icon(Icons.Default.VerticalAlignTop, "Top of transcript") }
+                IconButton({
+                    adItems.lastOrNull { it < listState.firstVisibleItemIndex }?.let { go(it) }
+                }, enabled = adItems.any { it < listState.firstVisibleItemIndex }) {
+                    Icon(Icons.Default.KeyboardArrowUp, "Previous ad cut")
+                }
+                Text(if (adItems.isEmpty()) "No ad cuts" else "Ad cuts", style = MaterialTheme.typography.labelMedium)
+                IconButton({
+                    adItems.firstOrNull { it > listState.firstVisibleItemIndex }?.let { go(it) }
+                }, enabled = adItems.any { it > listState.firstVisibleItemIndex }) {
+                    Icon(Icons.Default.KeyboardArrowDown, "Next ad cut")
+                }
+                IconButton({ go(t.segments.size) }) { Icon(Icons.Default.VerticalAlignBottom, "End of transcript") }
+            }
             if (sel == null || sel.last >= t.segments.size) {
                 Text("Tap the first line of the section you want to change.", style = MaterialTheme.typography.bodyMedium)
             } else {
