@@ -703,9 +703,9 @@ private fun DownloadButton(lib: Library, e: Episode, state: DownloadState?) {
 private fun meta(e: Episode): String {
     val parts = mutableListOf<String>()
     if (e.published > 0) parts += DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(e.published))
-    if (e.durationSec > 0) parts += fmt(e.durationSec * 1000)
+    if (e.lengthMs > 0) parts += fmt(e.lengthMs)
     if (e.played) parts += "Played"
-    else if (e.positionMs > 0 && e.durationSec > 0) parts += fmt(e.durationSec * 1000 - e.positionMs) + " left"
+    else if (e.positionMs > 0 && e.lengthMs > e.positionMs) parts += fmt(e.lengthMs - e.positionMs) + " left"
     return parts.joinToString(" · ")
 }
 
@@ -983,7 +983,9 @@ private fun PlayerBar(lib: Library, c: MediaController?, transcriptShown: Boolea
     val item = c.currentMediaItem ?: return
     val e = lib.episodes[item.mediaId]
     val pos = c.currentPosition
-    val dur = c.duration.takeIf { it > 0 } ?: ((e?.durationSec ?: 0) * 1000)
+    // The player only knows an MP3's length once it has read the whole file, so fall back to the measured
+    // file length, then the feed's claim. Never show a length shorter than where we already are.
+    val dur = (c.duration.takeIf { it > 0 } ?: e?.lengthMs ?: 0L).let { if (it in 1..pos) 0L else it }
     var dragging by remember { mutableStateOf<Float?>(null) }
     val speeds = listOf(1f, 1.25f, 1.5f, 1.75f, 2f)
     val skip = lib.lastSkip?.takeIf { it.guid == item.mediaId && System.currentTimeMillis() - it.at < 10_000 }
@@ -1044,7 +1046,7 @@ private fun PlayerBar(lib: Library, c: MediaController?, transcriptShown: Boolea
                     Spacer(Modifier.weight(1f))
                     Text("-" + fmt(dur - pos), style = MaterialTheme.typography.labelSmall)
                 }
-            }
+            } else Text(fmt(pos), Modifier.fillMaxWidth(), style = MaterialTheme.typography.labelSmall)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                 IconButton({ c.seekBack() }) { Icon(Icons.Default.Replay10, "Back 10 seconds") }
                 FilledIconButton({ if (c.isPlaying) c.pause() else c.play() }, Modifier.size(52.dp)) {

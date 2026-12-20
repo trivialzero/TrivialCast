@@ -50,7 +50,11 @@ data class Episode(
     val adStatus: String = "", // "", queued, scanning, done, failed
     val adCount: Int = 0,
     val adCutMs: Long = 0,
-)
+    val fileMs: Long = 0, // length measured from the downloaded file; feeds often get it wrong
+) {
+    /** Best known length: the real file's, else what the feed claims. */
+    val lengthMs: Long get() = if (fileMs > 0) fileMs else durationSec * 1000
+}
 
 /** The ad the player last jumped over, so the user can undo it. */
 data class Skip(val guid: String, val ad: AdRange, val at: Long)
@@ -329,7 +333,7 @@ class Library private constructor(val context: Context) {
             episodes[e.guid] = if (old == null) e else e.copy(
                 positionMs = old.positionMs, played = old.played,
                 downloadId = old.downloadId, localPath = old.localPath,
-                adStatus = old.adStatus, adCount = old.adCount, adCutMs = old.adCutMs,
+                adStatus = old.adStatus, adCount = old.adCount, adCutMs = old.adCutMs, fileMs = old.fileMs,
             )
         }
         return added
@@ -448,6 +452,24 @@ class Library private constructor(val context: Context) {
         update(guid) { it.copy(downloadId = id) }
     }
 
+    /** Reads the real length from the downloaded file (once), off the main thread. */
+    fun measureLength(guid: String) {
+        val path = episodes[guid]?.localPath?.takeIf { it.isNotEmpty() } ?: return
+        if ((episodes[guid]?.fileMs ?: 0) > 0) return
+        bg.launch {
+            val ms = withContext(Dispatchers.IO) {
+                runCatching {
+                    val r = android.media.MediaMetadataRetriever()
+                    try {
+                        r.setDataSource(path)
+                        r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    } finally { r.release() }
+                }.getOrDefault(0L)
+            }
+            if (ms > 0) update(guid) { it.copy(fileMs = ms) }
+        }
+    }
+
     /** Live state of each unfinished download, keyed by guid. Also finalises finished ones. */
     fun pollDownloads(): Map<String, DownloadState> {
         val pending = episodes.values.filter { it.downloadId >= 0 }
@@ -466,6 +488,7 @@ class Library private constructor(val context: Context) {
                         val uri = c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI))
                         val path = Uri.parse(uri).path.orEmpty()
                         update(e.guid) { it.copy(downloadId = -1, localPath = path) }
+                        measureLength(e.guid)
                         if (!e.played) enqueue(e.guid, top = queueNewAtTop)
                         if (adDetect) AdScan.queue(context, this, e.guid)
                     }
@@ -559,7 +582,8 @@ class Library private constructor(val context: Context) {
                     .put("durationSec", e.durationSec).put("description", e.description)
                     .put("positionMs", e.positionMs).put("played", e.played)
                     .put("downloadId", e.downloadId).put("localPath", e.localPath)
-                    .put("adStatus", e.adStatus).put("adCount", e.adCount).put("adCutMs", e.adCutMs))
+                    .put("adStatus", e.adStatus).put("adCount", e.adCount).put("adCutMs", e.adCutMs)
+                    .put("fileMs", e.fileMs))
             }
         })
         root.put("queue", JSONArray().apply { snap.queue.forEach { put(it) } })
@@ -605,6 +629,7 @@ class Library private constructor(val context: Context) {
                     o.optString("audioUrl"), o.optLong("durationSec"), o.optString("description"),
                     o.optLong("positionMs"), o.optBoolean("played"), o.optLong("downloadId", -1), o.optString("localPath"),
                     o.optString("adStatus").let { if (it == "scanning") "queued" else it }, o.optInt("adCount"), o.optLong("adCutMs"),
+                    o.optLong("fileMs"),
                 )
                 episodes[e.guid] = e
             }

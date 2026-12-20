@@ -37,6 +37,7 @@ fun startEpisode(player: Player, lib: Library, e: Episode, at: Long? = null) {
     val start = at ?: maxOf(if (e.played) 0L else e.positionMs, intro)
     if (e.played) lib.update(e.guid) { it.copy(played = false) }
     lib.enqueue(e.guid, top = true)
+    lib.measureLength(e.guid)
     player.setMediaItem(item, start)
     player.setPlaybackSpeed(lib.speedFor(e.feedUrl)) // after the item, so the change is saved to the right show
     player.prepare()
