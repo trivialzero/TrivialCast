@@ -1,0 +1,13 @@
+# Planet Money: Beware: the skincare sales trap (from Jason's ad edits)
+#feed https://feeds.npr.org/510289/podcast.xml
+#ad 390100-394100
+390100|391642|Cost and coverage may vary.
+391642|394100|Discount cannot be combined with insurance.
+1385750|1393210|and this is your opportunity to tell us your version of events or fact check us before we go to publication.
+1393210|1397631|And they said our letter contains numerous factual inaccuracies.
+1397631|1402121|If you go to print with this, this will be considered defamatory.
+1402121|1405851|And we said, please identify the factual inaccuracies.
+1405851|1411170|We appreciate the opportunity to correct them, and then it was radio silence.
+1411170|1413035|So, Mazal Group won't talk.
+1413035|1416903|After the break, Kayle and Mo find some store employees.
+1416903|1422500|Who will, and discover an intricate, underground industry, hiding in plain sight?

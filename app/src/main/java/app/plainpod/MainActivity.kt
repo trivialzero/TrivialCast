@@ -678,7 +678,7 @@ private fun DownloadButton(lib: Library, e: Episode, state: DownloadState?) {
             title = { Text(if (downloading) "Cancel this download?" else "Delete this download?") },
             text = {
                 Text(
-                    (if (downloading) e.title else "${e.title}\n\nFrees $mb MB.") +
+                    (if (downloading) e.title else "${e.title}\n\nFrees $mb MB and takes it out of the queue.") +
                         if (e.adStatus == "done") " The transcript and ad cuts are kept." else ""
                 )
             },

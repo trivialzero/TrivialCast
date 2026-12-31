@@ -1,0 +1,12 @@
+# The Indicator from Planet Money: Nvidia hires a corporate babysitter (from Jason's ad edits)
+#feed https://feeds.npr.org/510325/podcast.xml
+#ad 632760-651720
+94840|103200|the Nvidia position might be a no-win situation.
+184880|187840|There is seemingly a meme for everything these days.
+632760|635520|belief is put into action.
+635520|637320|This episode's sponsor is HubSpot,
+637320|639200|which offers the following message.
+639200|643640|What if instead of updating your CRM, your CRM updated you?
+643640|647480|HubSpot's self-updating CRM keeps your customer context current
+647480|649280|so you can win more deals.
+649280|651720|Learn more at hubspot.com.

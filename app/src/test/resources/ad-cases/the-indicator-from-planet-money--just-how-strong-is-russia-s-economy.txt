@@ -1,0 +1,20 @@
+# The Indicator from Planet Money: Just how strong is Russia’s economy? (from Jason's ad edits)
+#feed https://feeds.npr.org/510325/podcast.xml
+#ad 99680-153040
+#ad 603000-633000
+99680|103623|Try Google Workspace with Gemini at go.geolie/workspacewithgimini.
+103623|109956|This message comes from Edward Jones, where they believe rich means opening yourself to new possibilities.
+109956|116528|That's why your dedicated financial advisor meets you where you are, helping you move forward with confidence.
+116528|117125|your rich.
+117125|117901|Edward Jones.
+117901|118976|Remember, S.I.P.C.
+118976|128237|If you want to listen to people talk about true crime, fantasy football, the history of obscure inventions, or anything really, there's a podcast for that.
+128237|132120|But if you want to be listened to, NJM Insurance is here for you.
+132120|141859|Whether you have questions about your policy or need to follow claim, NJM takes the time to hear you out, answer your questions, and walk you through your options.
+141859|147714|It's just one of the many ways they go to great lengths to do what's best for their policyholders.
+147714|153040|Stop dreading your insurance and relieve your insuringia with a quote from NJM.com today.
+603000|611000|If you want to listen to people talk about true crime, fantasy football, the history of obscure inventions, or anything really, there's a podcast for that.
+611000|615000|But if you want to be listened to, NJM Insurance is here for you.
+615000|623000|Whether you have questions about your policy or need to follow claim, NJM takes the time to hear you out, answer your questions, and walk you through your options.
+623000|627000|It's just one of the many ways they go to great lengths to do what's best for their policyholders.
+627000|633000|Stop dreading your insurance and relieve your insuringia with a quote from NJM.com today.

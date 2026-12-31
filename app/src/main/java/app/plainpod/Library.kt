@@ -530,6 +530,7 @@ class Library private constructor(val context: Context) {
         adProgress.remove(guid)
         adStep.remove(guid)
         nowRequested.remove(guid)
+        queue.remove(guid) // a deleted download leaves the queue too
         if (keepTranscript && e.adStatus == "done") {
             episodes[guid] = e.copy(downloadId = -1, localPath = "")
         } else {

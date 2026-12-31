@@ -285,9 +285,16 @@ object Chunking {
 
 object AdDetector {
     /** Bump when the rules change, so saved transcripts get rechecked. */
-    const val VERSION = 2
+    const val VERSION = 3
 
-    private val strong = listOf(
+    // Lines that are a sponsor message on their own, with nothing else around them needed.
+    private val certain = listOf(
+        "this message comes from", "this episode's sponsor", "this episode is sponsored", "this podcast is sponsored",
+        "brought to you by", "sponsored by", "which offers the following message", "stay tuned for the following announcements",
+        "the following announcements and messages", "support for this podcast comes from", "support for this show comes from",
+        "support for npr", "and the following message",
+    )
+    private val strong = certain + listOf(
         "brought to you by", "sponsored by", "our sponsor", "this episode is sponsored", "this podcast is sponsored",
         "support for this podcast", "support for this show", "support for the show", "support for today's",
         "support comes from", "today's sponsor", "is supported by", "thanks to our sponsor", "word from our sponsor",
@@ -302,7 +309,9 @@ object AdDetector {
         "not available in all states", "download the app", "app store", "google play", "first month", "first order",
         "free shipping", "limited time", "special offer", "exclusive offer", "money back", "risk free", "today only",
         "at checkout", "new customers", "order now", "shop now", "sign up today", "get started today", "cash back",
-        "1-800", "eight hundred", "available now", "available wherever", "subscription", "listeners get", "our listeners",
+        "1-800", "eight hundred", "coverage may vary", "coverage varies", "coverage vary", "vary by state",
+        "cannot be combined", "check with your plan", "book your", "get a quote", "a quote from", "insurance plan",
+        "not valid in", "eligibility", "learn more at", "available now", "available wherever", "subscription", "listeners get", "our listeners",
         "special deal", "for a limited", "act now", "call now", "get yours", "unlock", "upgrade your", "per month",
     )
     // Host lines that lead into or out of a break: the ad starts after / ends before them.
@@ -315,8 +324,17 @@ object AdDetector {
         "back to the episode", "welcome back", "back to our conversation", "back to the interview",
     )
 
+    // The show talking about itself: credits, intros, how to reach or support it. Never ad language.
+    private val showTalk = listOf(
+        "produced by", "fact checked", "fact-checked", "edited by", "engineering by", "engineered by", "thanks for listening",
+        "today on the show", "on the show today", "send an email to", "send us an email", "get in touch", "email us at",
+        "patreon", "support the show", "this is planet money", "the indicator from planet money", "you're listening to",
+        "send your questions", "visit us at",
+    )
+
     private fun score(s: Segment, learned: Learned?): Int {
         val t = s.text.lowercase()
+        if (showTalk.any { it in t } && certain.none { it in t }) return 0
         val base = (if (strong.any { it in t }) 3 else 0) + weak.count { it in t }
         if (learned == null || (learned.ad.isEmpty() && learned.notAd.isEmpty())) return base
         val sh = LearnStore.shingles(s.text)
@@ -341,12 +359,17 @@ object AdDetector {
             var total = sc[i]
             var hits = 1
             var strongHit = sc[i] >= 3
+            var certainHit = certain.any { it in lower(i) }
             var j = i + 1
             while (j < segs.size && segs[j].t0 - segs[last].t1 <= 45_000) {
-                if (sc[j] > 0) { last = j; total += sc[j]; hits++; if (sc[j] >= 3) strongHit = true }
+                if (sc[j] > 0) {
+                    last = j; total += sc[j]; hits++
+                    if (sc[j] >= 3) strongHit = true
+                    if (certain.any { it in lower(j) }) certainHit = true
+                }
                 j++
             }
-            if (strongHit && total >= 4 || total >= 4 && hits >= 2) {
+            if (certainHit || strongHit && total >= 4 || total >= 4 && hits >= 2) {
                 var a = i
                 var b = last
                 // Start right after a "we'll be right back" line just before the cluster.
@@ -360,7 +383,7 @@ object AdDetector {
                     if (resume.any { it in lower(k) }) { b = k - 1; break }
                 }
                 val learnedHit = learned != null && (a..b).any { k -> LearnStore.shingles(segs[k].text).count { it in learned.ad } >= 2 }
-                found += Triple(a, maxOf(a, b), if (learnedHit) "Learned from your edits" else if (strongHit) "Sponsor read" else "Ad language")
+                found += Triple(a, maxOf(a, b), if (certainHit && !learnedHit) "Sponsor message" else if (learnedHit) "Learned from your edits" else if (strongHit) "Sponsor read" else "Ad language")
             }
             i = last + 1
         }
@@ -372,8 +395,10 @@ object AdDetector {
             if (p != null && segs[f.first].t0 - segs[p.second].t1 <= 10_000) merged[merged.lastIndex] = Triple(p.first, f.second, p.third)
             else merged += f
         }
+        // Short cuts are only kept when a line plainly says it's a sponsor message (NPR's "stay tuned for the
+        // following announcements" is a 2-3 second line of its own).
         return merged.map { (a, b, why) -> AdRange(segs[a].t0, segs[b].t1, why) }
-            .filter { it.end - it.start in 8_000..300_000 }
+            .filter { it.end - it.start in (if (it.reason == "Sponsor message") 1_500L else 8_000L)..300_000L }
     }
 }
 

@@ -1,0 +1,18 @@
+# Planet Money: The Rest of the Story, 2026 (from Jason's ad edits)
+#feed https://feeds.npr.org/510289/podcast.xml
+41900|44580|- This is Planet Money from NPR.
+44580|54717|- So Rob, all I know is that you did something shocking, possibly a crime, a crime against the integrity of Planet Money.
+54717|55806|Is that true?
+55806|57816|- Yes, yes, that's true.
+57816|61753|- Wow, okay, so let's start from the beginning.
+61753|63596|Let's go back to 2010.
+63596|67701|We were coming out of the great financial crisis.
+67701|73397|Tell me just like a little bit like what was Rob Myers like in 2010?
+73397|75575|- What was Rob Myers like?
+75575|89733|The job I had at the time was somewhat of a tech support job that didn't take a whole lot of brain cells and listening to podcasts was a way to help get through the day.
+89733|96183|- So basically Rob, you were saying that idle hands are the devil's workshop?
+96183|98947|- Sure, yeah, well, I mean, sure.
+98947|108000|- Okay, so you were listening to a lot of podcasts and at the time in 2010, Planet Money is running a series
+299120|301941|Today on the show, the rest of the story.
+301941|305656|We revisit our old stories and tell you what happened.
+305656|318800|We've got updates on true crime and academia, a critical material shortage, our games Black Friday Moment, and what one Supreme Court Justice called, "The most dangerous six-pack in history."

@@ -1,0 +1,5 @@
+# The Indicator from Planet Money: Why are fewer Americans working the night shift? (Encore) (from Jason's ad edits)
+#feed https://feeds.npr.org/510325/podcast.xml
+555260|562993|So if you've got a job or a work situation, you want to tackle on a future jobs Friday, please get in touch.
+562993|565500|Send an email to indicator@npr.org.
+565500|571340|This episode was produced by Julia Ritchie with engineering by Robert Rodriguez, this fact checked by Sierra Juarez.

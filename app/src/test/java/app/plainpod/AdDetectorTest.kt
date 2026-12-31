@@ -122,6 +122,18 @@ class AdDetectorTest {
      * and "#ad start_ms-end_ms" lines for where the ads really are. Every real ad must be at
      * least 80% covered, and nothing outside them may be cut by more than 10 seconds.
      */
+    /** The shipped ad training (app/src/main/assets/ad-training.json), per show. */
+    private val builtIn: Map<String, Learned> by lazy {
+        val root = org.json.JSONObject(File("src/main/assets/ad-training.json").readText())
+        val shows = root.getJSONArray("shows")
+        (0 until shows.length()).associate { i ->
+            val o = shows.getJSONObject(i)
+            val l = o.getJSONObject("learned")
+            fun set(k: String) = l.optJSONArray(k)?.let { a -> (0 until a.length()).map { a.getString(it) }.toMutableSet() } ?: mutableSetOf()
+            o.getString("feedUrl") to Learned(set("ad"), set("notAd"))
+        }
+    }
+
     @Test fun realWorldCases() {
         val dir = File(javaClass.classLoader!!.getResource("ad-cases")!!.toURI())
         val files = dir.listFiles { f -> f.name.endsWith(".txt") }!!.sortedBy { it.name }
@@ -129,8 +141,10 @@ class AdDetectorTest {
         for (f in files) {
             val segs = mutableListOf<Segment>()
             val expected = mutableListOf<LongRange>()
+            var feed = ""
             f.readLines().filter { it.isNotBlank() }.forEach { line ->
-                if (line.startsWith("#ad ")) {
+                if (line.startsWith("#feed ")) feed = line.removePrefix("#feed ").trim()
+                else if (line.startsWith("#ad ")) {
                     val (a, b) = line.removePrefix("#ad ").split('-').map { it.trim().toLong() }
                     expected += a..b
                 } else if (!line.startsWith("#")) {
@@ -138,7 +152,8 @@ class AdDetectorTest {
                     segs += Segment(p[0].toLong(), p[1].toLong(), p[2])
                 }
             }
-            val found = AdDetector.detect(segs)
+            // Cases taken from real ad edits are checked with the app's built-in training for that show.
+            val found = AdDetector.detect(segs, builtIn[feed])
             for (x in expected) {
                 val covered = found.sumOf { (minOf(it.end, x.last) - maxOf(it.start, x.first)).coerceAtLeast(0) }
                 assertTrue("${f.name}: ad ${x.first}-${x.last} only ${covered * 100 / (x.last - x.first)}% cut",

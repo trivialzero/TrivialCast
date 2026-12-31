@@ -1,0 +1,13 @@
+# The Indicator from Planet Money: Oil, the S&P or 10-Year Treasury? You pick the Indicator of the Year! (from Jason's ad edits)
+#feed https://feeds.npr.org/510325/podcast.xml
+#ad 558180-560380
+#ad 585320-606680
+558180|560380|- Stay tuned for the following announcements
+585320|586651|Is that noise normal?
+586651|587982|Is that water damage?
+587982|589313|Who should be called?
+589313|591341|That's where Thumbtack comes in.
+591341|598186|Just upload a photo or voice note and it uses AI-powered search to match with the right top-rated local pro.
+598186|602432|So instead of guessing, there's clarity and confidence when hiring.
+602432|605094|For your next home project, try Thumbtack.
+605094|606680|Hire the right pro today.

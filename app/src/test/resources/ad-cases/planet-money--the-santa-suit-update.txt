@@ -1,0 +1,12 @@
+# Planet Money: The Santa Suit (update) (from Jason's ad edits)
+#feed https://feeds.npr.org/510289/podcast.xml
+#ad 0-24480
+#ad 152120-155360
+#ad 1294980-1305400
+0|2034|This message comes from Schwab.
+2034|9581|At Schwab, you can get everything from self-directed investing to full-service wealth management, all in one place.
+9581|16800|No matter your investing goal, life stage, amount to invest, or know how, you can invest your way with Schwab.
+16800|19687|Part of this episode originally ran in 2015.
+19687|24480|It was about an obscure fight at the time, but it is not obscure anymore.
+152120|155360|Stay tuned for the following announcements
+1294980|1305400|Stay tuned for the following announcements and messages
