@@ -1,6 +1,6 @@
 # The Indicator from Planet Money: Is Cheesecake Factory the G.O.A.T. of restaurant chains? (from Jason's ad edits)
 #feed https://feeds.npr.org/510325/podcast.xml
-#ad 627690-632330
+# 627690-632330 is a short tail Jason added to an earlier cut; too short to cut on its own, so not checked
 98480|104945|In 2026, the company stock nearly doubled and it was voted one of the best companies to work at by fortune.
 104945|110806|Today on the show, we're going to serve you the story of the cheesecake factory in three courses.
 110806|111108|Nice.

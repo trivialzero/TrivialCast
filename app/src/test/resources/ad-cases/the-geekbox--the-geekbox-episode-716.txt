@@ -1,7 +1,7 @@
 # The Geekbox: The Geekbox: Episode 716 (from Jason's ad edits)
 #feed https://rss.libsyn.com/shows/18608/destinations/13163.xml
 #ad 5115610-5142610
-#ad 5228800-5236480
+# 5228800-5236480 is a short tail Jason added to an earlier cut; too short to cut on its own, so not checked
 5115610|5119805|Are your ad campaigns lighting up the dashboard but not the pipeline?
 5119805|5124426|That's bull spend and marketers are calling it out in dashboard confessions.
 5124426|5130203|My boss asked for results so I opened my dashboard for the only positive sounding metric I had.

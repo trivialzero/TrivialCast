@@ -199,8 +199,16 @@ class Library private constructor(val context: Context) {
     fun latest(limit: Int = 100) = episodes.values.sortedByDescending { it.published }.take(limit)
 
     /** Downloaded and still-downloading episodes, newest first. */
-    fun downloaded() = episodes.values.filter { it.localPath.isNotEmpty() || it.downloadId >= 0 }
-        .sortedWith(compareBy<Episode> { it.localPath.isNotEmpty() }.thenByDescending { it.published })
+    /** Downloads in progress first, then finished ones in queue order, then the rest newest first. */
+    fun downloaded(): List<Episode> {
+        val pos = queue.withIndex().associate { (i, g) -> g to i }
+        return episodes.values.filter { it.localPath.isNotEmpty() || it.downloadId >= 0 }
+            .sortedWith(
+                compareBy<Episode> { it.localPath.isNotEmpty() }
+                    .thenBy { pos[it.guid] ?: Int.MAX_VALUE }
+                    .thenByDescending { it.published }
+            )
+    }
 
     // ---------- settings ----------
 

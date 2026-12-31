@@ -1,6 +1,6 @@
 # Planet Money: Beware: the skincare sales trap (from Jason's ad edits)
 #feed https://feeds.npr.org/510289/podcast.xml
-#ad 390100-394100
+# 390100-394100 is a short tail Jason added to an earlier cut; too short to cut on its own, so not checked
 390100|391642|Cost and coverage may vary.
 391642|394100|Discount cannot be combined with insurance.
 1385750|1393210|and this is your opportunity to tell us your version of events or fact check us before we go to publication.

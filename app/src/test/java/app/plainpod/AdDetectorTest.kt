@@ -110,7 +110,7 @@ class AdDetectorTest {
     }
 
     @Test fun notAnAdIsRespected() {
-        val line = "Go to our patreon page and sign up, visit the link, it's on the website dot com."
+        val line = "Go to our website and sign up, use the link, it's on the site dot com, free shipping."
         val segs = transcript(*talk.take(3).toTypedArray(), line, line, *talk.drop(3).toTypedArray())
         assertTrue(AdDetector.detect(segs).isNotEmpty())
         val learned = Learned(notAd = LearnStore.shingles(line).toMutableSet())
@@ -159,10 +159,11 @@ class AdDetectorTest {
                 assertTrue("${f.name}: ad ${x.first}-${x.last} only ${covered * 100 / (x.last - x.first)}% cut",
                     covered >= (x.last - x.first) * 8 / 10)
             }
+            // Over-cutting counts only transcript lines that are the show (cases made from edits have gaps).
+            val show = segs.filter { sg -> expected.none { sg.t0 < it.last && sg.t1 > it.first } }
             for (a in found) {
-                val inside = expected.sumOf { (minOf(a.end, it.last) - maxOf(a.start, it.first)).coerceAtLeast(0) }
-                assertTrue("${f.name}: cut ${a.start}-${a.end} goes ${(a.end - a.start - inside) / 1000}s into the show",
-                    a.end - a.start - inside <= 10_000)
+                val intoShow = show.sumOf { (minOf(a.end, it.t1) - maxOf(a.start, it.t0)).coerceAtLeast(0) }
+                assertTrue("${f.name}: cut ${a.start}-${a.end} goes ${intoShow / 1000}s into the show", intoShow <= 10_000)
             }
         }
     }

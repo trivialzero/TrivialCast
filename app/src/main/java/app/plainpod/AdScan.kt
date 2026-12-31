@@ -292,7 +292,7 @@ object AdDetector {
         "this message comes from", "this episode's sponsor", "this episode is sponsored", "this podcast is sponsored",
         "brought to you by", "sponsored by", "which offers the following message", "stay tuned for the following announcements",
         "the following announcements and messages", "support for this podcast comes from", "support for this show comes from",
-        "support for npr", "and the following message",
+        "support for npr", "and the following message", "talk about our sponsor", "our sponsor this week",
     )
     private val strong = certain + listOf(
         "brought to you by", "sponsored by", "our sponsor", "this episode is sponsored", "this podcast is sponsored",
@@ -347,11 +347,13 @@ object AdDetector {
         }
     }
 
+    private data class Cut(val a: Int, val b: Int, val why: String, val certain: Boolean)
+
     fun detect(segs: List<Segment>, learned: Learned? = null): List<AdRange> {
         val sc = segs.map { score(it, learned) }
         fun lower(i: Int) = segs[i].text.lowercase()
         // Clusters of ad-ish lines within 45 seconds of each other, as [first, last] line indexes.
-        val found = mutableListOf<Triple<Int, Int, String>>()
+        val found = mutableListOf<Cut>()
         var i = 0
         while (i < segs.size) {
             if (sc[i] == 0) { i++; continue }
@@ -383,22 +385,22 @@ object AdDetector {
                     if (resume.any { it in lower(k) }) { b = k - 1; break }
                 }
                 val learnedHit = learned != null && (a..b).any { k -> LearnStore.shingles(segs[k].text).count { it in learned.ad } >= 2 }
-                found += Triple(a, maxOf(a, b), if (certainHit && !learnedHit) "Sponsor message" else if (learnedHit) "Learned from your edits" else if (strongHit) "Sponsor read" else "Ad language")
+                found += Cut(a, maxOf(a, b), if (learnedHit) "Learned from your edits" else if (certainHit) "Sponsor message" else if (strongHit) "Sponsor read" else "Ad language", certainHit)
             }
             i = last + 1
         }
         // Back-to-back ads become one cut. Cuts line up with whole transcript lines, so what's
         // highlighted is exactly what gets skipped.
-        val merged = mutableListOf<Triple<Int, Int, String>>()
+        val merged = mutableListOf<Cut>()
         for (f in found) {
             val p = merged.lastOrNull()
-            if (p != null && segs[f.first].t0 - segs[p.second].t1 <= 10_000) merged[merged.lastIndex] = Triple(p.first, f.second, p.third)
+            if (p != null && segs[f.a].t0 - segs[p.b].t1 <= 10_000) merged[merged.lastIndex] = p.copy(b = f.b, certain = p.certain || f.certain)
             else merged += f
         }
         // Short cuts are only kept when a line plainly says it's a sponsor message (NPR's "stay tuned for the
         // following announcements" is a 2-3 second line of its own).
-        return merged.map { (a, b, why) -> AdRange(segs[a].t0, segs[b].t1, why) }
-            .filter { it.end - it.start in (if (it.reason == "Sponsor message") 1_500L else 8_000L)..300_000L }
+        return merged.filter { segs[it.b].t1 - segs[it.a].t0 in (if (it.certain) 1_500L else 8_000L)..300_000L }
+            .map { AdRange(segs[it.a].t0, segs[it.b].t1, it.why) }
     }
 }
 
